@@ -1,0 +1,40 @@
+@* A failed change: the message, and what the web server printed when it refused the file *@
+@if (Message != null)
+{
+    <div class="alert alert-danger d-flex gap-2" role="alert" tabindex="-1" @ref="alert">
+        <i class="bi bi-exclamation-octagon flex-shrink-0" aria-hidden="true"></i>
+        <div class="flex-grow-1 min-w-0">
+            <div>@Message</div>
+            @if (!string.IsNullOrWhiteSpace(Output))
+            {
+                <pre class="small mb-0 mt-2 text-wrap">@Output</pre>
+            }
+        </div>
+        @if (OnDismiss.HasDelegate)
+        {
+            <button type="button" class="btn-close" aria-label="Dismiss" @onclick="OnDismiss"></button>
+        }
+    </div>
+}
+
+@code {
+    [Parameter]
+    public string? Message { get; set; }
+
+    [Parameter]
+    public string? Output { get; set; }
+
+    [Parameter]
+    public EventCallback OnDismiss { get; set; }
+
+    ElementReference alert;
+    string? shown;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        // Moves focus to a new message, which also scrolls it into view when the change was made further down the page
+        if (Message != null && Message != shown)
+            await alert.FocusAsync();
+        shown = Message;
+    }
+}

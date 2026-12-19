@@ -1,0 +1,195 @@
+@* A backend's settings, for the Add Backend page and the backend's own page *@
+@using IIGO.Linux.Backends
+
+<div class="row g-3">
+    @if (IsNew)
+    {
+        <div class="col-md-6">
+            <label for="backend-name" class="form-label">Name</label>
+            <input id="backend-name" class="form-control @Invalid("Name")" @bind="Backend.Name" placeholder="shop-api" maxlength="40" />
+            <div class="form-text">Lower-case letters, digits and hyphens. Names the service: iigo-backend-<em>name</em>. Can't be changed later.</div>
+            <Error For="Name" Errors="Errors" />
+        </div>
+        <div class="col-12">
+            <span class="form-label d-block">Kind</span>
+            @foreach (var (kind, label, help) in Kinds)
+            {
+                var problem = Problems.GetValueOrDefault(kind);
+                <div class="form-check">
+                    <input class="form-check-input" type="radio" name="backend-kind" id="kind-@kind" checked="@(Backend.Kind == kind)" disabled="@(problem != null)" @onchange="@(() => Backend.Kind = kind)" />
+                    <label class="form-check-label" for="kind-@kind"><strong>@label</strong> <span class="text-body-secondary">@(problem ?? help)</span></label>
+                </div>
+            }
+            <Error For="Kind" Errors="Errors" />
+        </div>
+    }
+
+    @switch (Backend.Kind)
+    {
+        case BackendKind.Systemd:
+            <div class="col-12">
+                <label for="command" class="form-label">Command</label>
+                <input id="command" class="form-control font-monospace @Invalid("Command")" @bind="Backend.Settings.Command" disabled="@ReadOnly" placeholder="/usr/bin/dotnet /srv/shop/Shop.dll" />
+                <div class="form-text">The program's full path, then its arguments.</div>
+                <Error For="Command" Errors="Errors" />
+            </div>
+            <div class="col-md-6">
+                <label for="workdir" class="form-label">Working folder</label>
+                <input id="workdir" class="form-control font-monospace @Invalid("WorkingDirectory")" @bind="Backend.Settings.WorkingDirectory" disabled="@ReadOnly" placeholder="/srv/shop" />
+                <Error For="WorkingDirectory" Errors="Errors" />
+            </div>
+            <div class="col-md-6">
+                <label for="address" class="form-label">Address</label>
+                <input id="address" class="form-control font-monospace @Invalid("Address")" @bind="Backend.Settings.Address" disabled="@ReadOnly" placeholder="http://127.0.0.1:5000" />
+                <div class="form-text">Where the app answers. Sites can proxy to it. The app sets its own port, such as with ASPNETCORE_URLS or PORT below.</div>
+                <Error For="Address" Errors="Errors" />
+            </div>
+            <AccountFields Backend="Backend" Errors="Errors" ReadOnly="ReadOnly" />
+
+            <div class="col-12">
+                <span class="form-label d-block">Environment variables</span>
+                @if (!ShowEnvironmentValues && Backend.Settings.Environment.Count > 0)
+                {
+                    <p class="small text-body-secondary mb-1">Values are shown to users who can change backends.</p>
+                }
+                @for (var i = 0; i < Backend.Settings.Environment.Count; i++)
+                {
+                    var variable = Backend.Settings.Environment[i];
+                    var index = i;
+                    <div class="input-group mb-2">
+                        <input class="form-control font-monospace" style="max-width: 16rem" aria-label="Name" placeholder="NAME" @bind="variable.Name" disabled="@ReadOnly" />
+                        @if (ShowEnvironmentValues)
+                        {
+                            <input class="form-control font-monospace" aria-label="Value" placeholder="value" @bind="variable.Value" disabled="@ReadOnly" />
+                        }
+                        else
+                        {
+                            <input class="form-control" aria-label="Value" value="••••••" disabled />
+                        }
+                        @if (!ReadOnly)
+                        {
+                            <button type="button" class="btn btn-outline-danger" title="Remove @variable.Name" @onclick="@(() => Backend.Settings.Environment.RemoveAt(index))"><i class="bi bi-x-lg" aria-hidden="true"></i><span class="visually-hidden">Remove</span></button>
+                        }
+                    </div>
+                }
+                @if (!ReadOnly)
+                {
+                    <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="@(() => Backend.Settings.Environment.Add(new EnvironmentVariable()))"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add variable</button>
+                }
+                <div class="form-text">Kept in a file only root can read, since they often hold passwords.</div>
+                <Error For="Environment" Errors="Errors" />
+            </div>
+
+            <div class="col-sm-6 col-lg-3">
+                <label for="restart" class="form-label">Restart</label>
+                <select id="restart" class="form-select" @bind="Backend.Settings.Restart" disabled="@ReadOnly">
+                    <option value="@RestartPolicy.OnFailure">When it fails</option>
+                    <option value="@RestartPolicy.Always">Whenever it exits</option>
+                    <option value="@RestartPolicy.Never">Never</option>
+                </select>
+            </div>
+            <div class="col-sm-6 col-lg-3">
+                <label for="restart-delay" class="form-label">Wait before restarting (seconds)</label>
+                <input id="restart-delay" type="number" min="0" max="3600" class="form-control @Invalid("Restart")" @bind="Backend.Settings.RestartDelaySeconds" disabled="@ReadOnly" />
+                <Error For="Restart" Errors="Errors" />
+            </div>
+            <div class="col-sm-6 col-lg-3">
+                <label for="memory" class="form-label">Memory limit (MB)</label>
+                <input id="memory" type="number" min="0" class="form-control @Invalid("Limits")" @bind="Backend.Settings.MemoryLimitMb" disabled="@ReadOnly" />
+                <div class="form-text">0 for no limit.</div>
+            </div>
+            <div class="col-sm-6 col-lg-3">
+                <label for="cpu" class="form-label">CPU limit (%)</label>
+                <input id="cpu" type="number" min="0" class="form-control @Invalid("Limits")" @bind="Backend.Settings.CpuQuotaPercent" disabled="@ReadOnly" />
+                <div class="form-text">100 is one core. 0 for no limit.</div>
+            </div>
+            <div class="col-12">
+                <Error For="Limits" Errors="Errors" />
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" id="sandbox" @bind="Backend.Settings.Sandbox" disabled="@ReadOnly" />
+                    <label class="form-check-label" for="sandbox">Sandbox: no new privileges, a private /tmp, and /usr, /boot and /etc read-only</label>
+                </div>
+            </div>
+            break;
+
+        case BackendKind.PhpFpm:
+            <div class="col-md-6 col-lg-3">
+                <label for="php-version" class="form-label">PHP version</label>
+                <select id="php-version" class="form-select @Invalid("PhpVersion")" @bind="Backend.Settings.PhpVersion" disabled="@ReadOnly">
+                    @if (Backend.Settings.PhpVersion == null)
+                    {
+                        <option value="">Choose…</option>
+                    }
+                    @foreach (var version in PhpVersions.Union(Backend.Settings.PhpVersion is { } current ? [current] : []))
+                    {
+                        <option value="@version">PHP @version</option>
+                    }
+                </select>
+                <Error For="PhpVersion" Errors="Errors" />
+            </div>
+            <AccountFields Backend="Backend" Errors="Errors" ReadOnly="ReadOnly" />
+            <div class="col-md-6 col-lg-4">
+                <label for="pm" class="form-label">Processes</label>
+                <select id="pm" class="form-select" @bind="Backend.Settings.ProcessManager" disabled="@ReadOnly">
+                    <option value="@PhpProcessManager.Dynamic">Dynamic: keep a few spare</option>
+                    <option value="@PhpProcessManager.OnDemand">On demand: none while idle</option>
+                    <option value="@PhpProcessManager.Static">Static: always the most</option>
+                </select>
+            </div>
+            <div class="col-md-6 col-lg-4">
+                <label for="children" class="form-label">Most processes at once</label>
+                <input id="children" type="number" min="1" max="@BackendValidator.MaxChildren" class="form-control @Invalid("MaxChildren")" @bind="Backend.Settings.MaxChildren" disabled="@ReadOnly" />
+                <Error For="MaxChildren" Errors="Errors" />
+            </div>
+            <div class="col-md-6 col-lg-4">
+                <label for="requests" class="form-label">Recycle a process after (requests)</label>
+                <input id="requests" type="number" min="0" class="form-control @Invalid("MaxRequests")" @bind="Backend.Settings.MaxRequests" disabled="@ReadOnly" />
+                <div class="form-text">Like app pool recycling. 0 never recycles.</div>
+                <Error For="MaxRequests" Errors="Errors" />
+            </div>
+            break;
+
+        case BackendKind.External:
+            <div class="col-md-6">
+                <label for="external-address" class="form-label">Address</label>
+                <input id="external-address" class="form-control font-monospace @Invalid("Address")" @bind="Backend.Settings.Address" disabled="@ReadOnly" placeholder="http://10.0.0.8:8080" />
+                <div class="form-text">The monitor checks that something answers here, and sends a notification when it stops.</div>
+                <Error For="Address" Errors="Errors" />
+            </div>
+            break;
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ManagedBackend Backend { get; set; } = default!;
+
+    [Parameter]
+    public bool IsNew { get; set; }
+
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    /// <summary>False hides environment variable values, for users who can't change backends</summary>
+    [Parameter]
+    public bool ShowEnvironmentValues { get; set; } = true;
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string> Errors { get; set; } = new Dictionary<string, string>();
+
+    [Parameter]
+    public IReadOnlyList<string> PhpVersions { get; set; } = [];
+
+    /// <summary>Why a kind can't be chosen on this server</summary>
+    [Parameter]
+    public IReadOnlyDictionary<BackendKind, string> Problems { get; set; } = new Dictionary<BackendKind, string>();
+
+    static readonly (BackendKind Kind, string Label, string Help)[] Kinds =
+    [
+        (BackendKind.Systemd, "Program", "A .NET, Node, Python or other app the panel runs as a systemd service."),
+        (BackendKind.PhpFpm, "PHP-FPM pool", "Runs a PHP site's scripts with its own account and processes."),
+        (BackendKind.External, "External", "An app at an address that something else runs. The panel only watches it."),
+    ];
+
+    string Invalid(string key) => Errors.ContainsKey(key) ? "is-invalid" : "";
+}

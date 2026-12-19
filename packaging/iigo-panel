@@ -1,0 +1,3 @@
+#!/bin/sh
+# Installed as /usr/bin/iigo-panel, so "sudo iigo-panel config ..." works from anywhere
+exec /opt/iigo-panel/IIGO.Linux "$@"

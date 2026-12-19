@@ -1,0 +1,167 @@
+@* The certificates on a site's https bindings, and certbot requests for nginx sites *@
+@implements IDisposable
+@inject LinuxSiteCertificates Certificates
+@inject CertbotService Certbot
+@inject AuditLogService Audit
+@inject AuthenticationStateProvider AuthenticationStateProvider
+
+<SectionCard Title="Certificates" Subtitle="@Subtitle" Flush="true" Class="mt-3">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle iigo-table mb-0">
+            <thead>
+                <tr>
+                    <th>Binding</th>
+                    <th>Source</th>
+                    <th>Status</th>
+                    <th>Issuer</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var (binding, status) in statuses)
+                {
+                    <tr>
+                        <td class="font-monospace small">https @binding.BindingInformation</td>
+                        <td>@(binding.Certificate == CertificateSource.Files ? "Files" : Server.Kind == WebServerKind.Caddy ? "Caddy" : "certbot")</td>
+                        <td><span class="badge @BadgeClass(status.Level) me-1">@Label(status.Level)</span>@status.Summary</td>
+                        <td>@status.Issuer</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+
+    @if (Server.Kind == WebServerKind.Nginx && hosts.Count > 0)
+    {
+        <div class="p-3 border-top">
+            <p class="mb-2">certbot gets one Let's Encrypt certificate for @string.Join(", ", hosts), and its timer renews it.</p>
+            @if (problem != null)
+            {
+                <div class="alert alert-warning mb-2" role="alert">@problem</div>
+            }
+            @if (CanEdit)
+            {
+                <button class="btn btn-primary" disabled="@(problem != null || starting || Certbot.Current?.IsRunning == true)" @onclick="RequestAsync">
+                    <i class="bi bi-shield-lock me-1" aria-hidden="true"></i>Request certificate
+                </button>
+                @if (run?.IsRunning == true)
+                {
+                    <button class="btn btn-outline-danger ms-2" @onclick="CancelAsync">Cancel</button>
+                }
+            }
+            <ResultAlert Message="@startError" OnDismiss="@(() => startError = null)" />
+
+            @if (run != null)
+            {
+                <div class="mt-3">
+                    <div class="mb-1">
+                        <StatusBadge Status="@run.State.ToString()" />
+                        <span class="text-body-secondary small ms-1">Started by @run.StartedBy at @run.StartedAt.ToLocalTime().ToString("g")</span>
+                    </div>
+                    <pre class="small border rounded p-2 mb-0" style="max-height: 24rem; overflow: auto;" role="log" aria-live="polite"><code>@foreach (var line in run.GetLines())
+{<span class="@(line.IsError ? "text-danger" : "")">@(line.Text + "\n")</span>}</code></pre>
+                </div>
+            }
+        </div>
+    }
+</SectionCard>
+
+@code {
+    [Parameter, EditorRequired]
+    public ManagedSite Site { get; set; } = default!;
+
+    [Parameter, EditorRequired]
+    public IWebServer Server { get; set; } = default!;
+
+    [Parameter]
+    public bool CanEdit { get; set; }
+
+    /// <summary>Called when a request has written the site's https bindings</summary>
+    [Parameter]
+    public EventCallback OnChanged { get; set; }
+
+    List<(SiteBinding Binding, BindingCertificateStatus Status)> statuses = [];
+    List<string> hosts = [];
+    string? problem, startError;
+    bool starting;
+    CertificateRun? run;
+    CertificateRunState? lastState;
+
+    string Subtitle => Server.Kind == WebServerKind.Caddy
+        ? "Caddy gets and renews automatic certificates itself. This shows what it holds."
+        : "Read from the certificate files and certbot's folder.";
+
+    protected override void OnInitialized() => Certbot.Changed += OnCertbotChanged;
+
+    protected override void OnParametersSet() => Refresh();
+
+    void Refresh()
+    {
+        statuses = [.. Site.Settings.Bindings.Where(x => x.IsHttps).Select(x => (x, Certificates.GetStatus(Site, x)))];
+        hosts = CertbotService.HostsFor(Site);
+        problem = Certbot.Problem(Server) ?? (Site.Enabled ? null : "Start the site first: certbot checks each name through it.");
+        run = Certbot.GetRecentRuns().FirstOrDefault(x => x.SiteId == Site.Id);
+        lastState = run?.State;
+    }
+
+    async Task RequestAsync()
+    {
+        starting = true;
+        startError = null;
+        try
+        {
+            run = await Certbot.StartAsync(Site.Id, await ActorAsync());
+            lastState = run.State;
+            await Audit.RecordActionAsync("Requested certificate", $"Site {Site.Name} ({Site.Id})", string.Join(", ", run.Hosts));
+        }
+        catch (InvalidOperationException ex)
+        {
+            startError = ex.Message;
+        }
+        finally
+        {
+            starting = false;
+        }
+    }
+
+    async Task CancelAsync()
+    {
+        if (Certbot.Cancel(run, await ActorAsync()))
+            await Audit.RecordActionAsync("Cancelled certificate request", $"Site {Site.Name} ({Site.Id})");
+    }
+
+    void OnCertbotChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            var latest = Certbot.GetRecentRuns().FirstOrDefault(x => x.SiteId == Site.Id);
+            run = latest;
+            if (latest != null && lastState == CertificateRunState.Running && latest.State != CertificateRunState.Running)
+            {
+                lastState = latest.State;
+                if (latest.State == CertificateRunState.Succeeded)
+                    await OnChanged.InvokeAsync();
+                Refresh();
+            }
+            StateHasChanged();
+        });
+    }
+
+    static string BadgeClass(string level) => level switch
+    {
+        "success" => "bg-success",
+        "warning" => "bg-warning text-dark",
+        _ => "bg-danger",
+    };
+
+    static string Label(string level) => level switch
+    {
+        "success" => "OK",
+        "warning" => "Check",
+        _ => "Problem",
+    };
+
+    async Task<string> ActorAsync() =>
+        (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+
+    public void Dispose() => Certbot.Changed -= OnCertbotChanged;
+}

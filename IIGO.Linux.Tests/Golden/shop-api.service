@@ -1,0 +1,25 @@
+# Written by IIGO Panel. Changes made here are replaced the next time the backend is saved in the panel.
+# Backend: shop-api
+
+[Unit]
+Description=IIGO backend shop-api
+After=network.target
+
+[Service]
+Type=simple
+User=shop
+Group=www-data
+WorkingDirectory=/srv/shop-api
+EnvironmentFile=/etc/iigo-panel/backends/iigo-backend-shop-api.env
+ExecStart=/usr/bin/dotnet /srv/shop-api/Shop.Api.dll --urls http://127.0.0.1:5001 --label 100%%$$HOME
+Restart=always
+RestartSec=10
+MemoryMax=512M
+CPUQuota=150%
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+SyslogIdentifier=iigo-backend-shop-api
+
+[Install]
+WantedBy=multi-user.target

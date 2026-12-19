@@ -1,0 +1,117 @@
+@page "/backendmonitor"
+@using IIGO.Linux.Backends
+@using Microsoft.EntityFrameworkCore
+@inject BackendMonitorService monitorService
+@inject IDbContextFactory<SitesDbContext> Contexts
+@attribute [Authorize(Policy = Feature.ViewBackends)]
+@rendermode InteractiveServer
+
+<PageTitle>Backend Monitor</PageTitle>
+
+<PageHeader Title="Backend Monitor" Subtitle="Backends that stop are started again. A notification is sent when one keeps stopping, or when an external one stops answering." ParentText="Backends" ParentHref="/backends" />
+
+<MonitorStatus Monitor="monitorService" />
+
+<div class="row g-3">
+    <div class="col-lg-7">
+        <div class="d-flex flex-column gap-3">
+            <SectionCard Title="@($"Starts and restarts in the last {HistoryDays} days")" Flush="true">
+                @if (events == null)
+                {
+                    <LoadingState />
+                }
+                else if (events.Count == 0)
+                {
+                    <EmptyState Icon="bi-check-circle" Title="No backend needed attention." />
+                }
+                else
+                {
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle iigo-table">
+                            <thead>
+                                <tr>
+                                    <th>Backend</th>
+                                    <th>Events</th>
+                                    <th>Last</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var group in events.GroupBy(x => x.BackendName).OrderByDescending(x => x.Count()))
+                                {
+                                    <tr>
+                                        <td>
+                                            @if (ids.TryGetValue(group.Key, out var id))
+                                            {
+                                                <a href="/backends/@id">@group.Key</a>
+                                            }
+                                            else
+                                            {
+                                                @group.Key
+                                            }
+                                        </td>
+                                        <td>@group.Count()</td>
+                                        <td>@Utc(group.Max(x => x.Time)).ToLocalTime().ToString("g")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </SectionCard>
+
+            @if (events != null && events.Count > 0)
+            {
+                <SectionCard Title="All events" Flush="true">
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle iigo-table">
+                            <thead>
+                                <tr>
+                                    <th>Time</th>
+                                    <th>Backend</th>
+                                    <th>What happened</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var e in events)
+                                {
+                                    <tr>
+                                        <td>@Utc(e.Time).ToLocalTime().ToString("g")</td>
+                                        <td>@e.BackendName</td>
+                                        <td><span class="badge @(e.Kind == "Unreachable" ? "bg-danger" : "bg-warning text-dark") me-1">@e.Kind</span>@e.Details</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </SectionCard>
+            }
+        </div>
+    </div>
+    <div class="col-lg-5">
+        <AuthorizeView Roles="Administrator">
+            <Authorized>
+                <MonitorSettings Settings="BackendMonitorService.Settings" NotificationFeature="@NotificationFeature.BackendMonitor" />
+            </Authorized>
+            <NotAuthorized>
+                <MonitorSettings Settings="BackendMonitorService.Settings" NotificationFeature="@NotificationFeature.BackendMonitor" ReadOnly="true" />
+            </NotAuthorized>
+        </AuthorizeView>
+    </div>
+</div>
+
+@code {
+    const int HistoryDays = 30;
+    List<BackendEvent>? events;
+    Dictionary<string, int> ids = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        await using var db = await Contexts.CreateDbContextAsync();
+        var since = DateTime.UtcNow.AddDays(-HistoryDays);
+        events = await db.BackendEvents.AsNoTracking().Where(x => x.Time > since).OrderByDescending(x => x.Time).ToListAsync();
+        ids = await db.Backends.AsNoTracking().ToDictionaryAsync(x => x.Name, x => x.Id);
+    }
+
+    // SQLite returns times without a kind; the monitor stores UTC
+    static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
+}

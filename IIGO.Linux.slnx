@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="../iigo-panel/IIGO.Core/IIGO.Core.csproj" />
+  <Project Path="IIGO.Linux.Tests/IIGO.Linux.Tests.csproj" />
+  <Project Path="IIGO.Linux/IIGO.Linux.csproj" />
+</Solution>

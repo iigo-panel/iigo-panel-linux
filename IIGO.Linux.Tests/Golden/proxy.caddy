@@ -1,0 +1,25 @@
+# Managed by IIGO Panel. Changes made here are overwritten; edit the site in the panel instead.
+# Site: Orders API (id 3)
+
+http://:8080 {
+	bind 10.0.0.5
+	@ip_blocked remote_ip 198.51.100.23
+	route {
+		abort @ip_blocked
+		handle {
+			reverse_proxy http://localhost:5000
+		}
+	}
+}
+
+https://orders.example.net:8443 {
+	bind 2001:db8::10
+	tls /etc/ssl/orders/cert.pem /etc/ssl/orders/key.pem
+	@ip_blocked remote_ip 198.51.100.23
+	route {
+		abort @ip_blocked
+		handle {
+			reverse_proxy http://localhost:5000
+		}
+	}
+}

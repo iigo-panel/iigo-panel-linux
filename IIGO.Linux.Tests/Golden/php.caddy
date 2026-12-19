@@ -1,0 +1,31 @@
+# Managed by IIGO Panel. Changes made here are overwritten; edit the site in the panel instead.
+# Site: WordPress (id 5)
+
+http://news.example.com {
+	log {
+		output file /var/log/caddy/iigo-5.access.log
+	}
+	redir https://{host}{uri} permanent
+}
+
+https://news.example.com {
+	tls /etc/ssl/news/fullchain.pem /etc/ssl/news/privkey.pem
+	log {
+		output file /var/log/caddy/iigo-5.access.log
+	}
+	route {
+		request_body {
+			max_size 64MB
+		}
+		redir /files /files/ permanent
+		handle_path /files/* {
+			root * /srv/news-files
+			file_server
+		}
+		handle {
+			root * /var/www/wordpress
+			php_fastcgi unix//run/php/iigo-wordpress.sock
+			file_server
+		}
+	}
+}

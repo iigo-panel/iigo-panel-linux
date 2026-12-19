@@ -1,0 +1,617 @@
+@page "/websites/{Id:int}"
+@inject SiteService Sites
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IAuthorizationService AuthorizationService
+@inject AuditLogService Audit
+@inject IIGO.Linux.Backends.BackendService Backends
+@inject NavigationManager Navigation
+@inject ILogger<WebsiteDetails> Logger
+@attribute [Authorize(Policy = Feature.ViewWebsites)]
+@rendermode InteractiveServer
+
+<PageTitle>@(site?.Name ?? "Website")</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+<ConfirmDialog @ref="dialog" />
+
+@if (site == null)
+{
+    <PageHeader Title="Website" ParentText="Websites" ParentHref="/websites" />
+    @if (loaded)
+    {
+        <EmptyState Icon="bi-globe2" Title="Not found" Message="@($"Website {Id} doesn't exist. It may have been deleted.")" />
+    }
+    else
+    {
+        <LoadingState />
+    }
+}
+else
+{
+    <PageHeader Title="@site.Name" ParentText="Websites" ParentHref="/websites">
+        <TitleExtra><StatusBadge Status="@site.State" /></TitleExtra>
+        <Actions>
+            @if (canEdit && server != null)
+            {
+                @if (site.Enabled)
+                {
+                    <button class="btn btn-outline-danger" disabled="@busy" @onclick="@(() => SetEnabledAsync(false))"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
+                }
+                else
+                {
+                    <button class="btn btn-outline-success" disabled="@busy" @onclick="@(() => SetEnabledAsync(true))"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
+                }
+                <button class="btn btn-outline-secondary" disabled="@busy" @onclick="ReloadAsync" title="Reloads @server.Name's configuration"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Reload</button>
+            }
+            @if (canDelete && server != null)
+            {
+                <button class="btn btn-outline-danger" disabled="@busy" @onclick="DeleteAsync"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+            }
+        </Actions>
+    </PageHeader>
+
+    @if (server == null)
+    {
+        <div class="alert alert-warning" role="alert">@serverProblem Changes can't be made until then.</div>
+    }
+    <ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+    @* General *@
+    <SectionCard Title="General">
+        <div class="row g-3">
+            <div class="col-md-6">
+                <label for="name" class="form-label">Name</label>
+                <input id="name" class="form-control @Invalid("Name")" @bind="name" disabled="@(!canEdit)" maxlength="@SiteValidator.MaxNameLength" />
+                <Error For="Name" Errors="errors" />
+            </div>
+            <SiteContentFields Settings="draft" Errors="errors" Disabled="@(!canEdit)" Backends="backends" />
+            <div class="col-12">
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" id="logging" @bind="draft.Logging" disabled="@(!canEdit)" />
+                    <label class="form-check-label" for="logging">Keep access and error logs for this site</label>
+                </div>
+                @if (site.Settings.Logging && server != null)
+                {
+                    <div class="form-text">In <code>@(server.Kind == WebServerKind.Nginx ? "/var/log/nginx" : "/var/log/caddy")/@(site.FileStem).*.log</code></div>
+                }
+            </div>
+            @if (canEdit)
+            {
+                <div class="col-12">
+                    <button class="btn btn-primary" disabled="@(busy || server == null)" @onclick="SaveGeneralAsync">Save</button>
+                </div>
+            }
+        </div>
+    </SectionCard>
+
+    @* Bindings *@
+    <SectionCard Title="Bindings" Subtitle="The addresses, ports and host names the site answers on." Flush="true" Class="mt-3">
+        <div class="table-responsive">
+            <table class="table align-middle iigo-table mb-0">
+                <thead>
+                    <tr>
+                        <th>Protocol</th>
+                        <th>Host name</th>
+                        <th>IP address</th>
+                        <th>Port</th>
+                        <th>Certificate</th>
+                        <th class="text-end">Actions</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @for (var i = 0; i < site.Settings.Bindings.Count; i++)
+                    {
+                        var index = i;
+                        var binding = site.Settings.Bindings[i];
+                        <tr class="@(editingBinding == index ? "table-active" : "")">
+                            <td>@binding.Protocol</td>
+                            <td>@(binding.HostName == "" ? "(any)" : binding.HostName)</td>
+                            <td>@binding.Address</td>
+                            <td class="tabular-nums">@binding.Port</td>
+                            <td>
+                                @if (!binding.IsHttps)
+                                {
+                                    <span class="text-body-secondary">–</span>
+                                }
+                                else if (binding.Certificate == CertificateSource.Automatic)
+                                {
+                                    <span>Automatic</span>
+                                }
+                                else
+                                {
+                                    <code class="small" title="@binding.KeyPath">@binding.CertificatePath</code>
+                                }
+                            </td>
+                            <td class="text-end">
+                                @if (canEdit)
+                                {
+                                    <div class="row-actions">
+                                        <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="@(() => EditBinding(index))"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
+                                        <button class="btn btn-sm btn-outline-danger" disabled="@(busy || site.Settings.Bindings.Count == 1)" title="@(site.Settings.Bindings.Count == 1 ? "A site needs at least one binding" : null)" @onclick="@(() => RemoveBindingAsync(index))"><i class="bi bi-trash me-1" aria-hidden="true"></i>Remove</button>
+                                    </div>
+                                }
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (canEdit && server != null)
+        {
+            <div class="card-body border-top">
+                <h3 class="h6">@(editingBinding == null ? "Add a binding" : "Change the binding")</h3>
+                <div class="row g-3">
+                    <BindingFields Binding="bindingForm" AutomaticCertificates="server.SupportsAutomaticCertificates" AutomaticLabel="@CertificateText.AutomaticLabel(server)" AutomaticHelp="@CertificateText.AutomaticHelp(server)" IdPrefix="edit-binding" />
+                    <div class="col-12 mt-1">
+                        @foreach (var message in errors.Where(x => x.Key.StartsWith("Bindings")).Select(x => x.Value).Distinct())
+                        {
+                            <div class="invalid-feedback d-block">@message</div>
+                        }
+                    </div>
+                    <div class="col-12">
+                        <button class="btn btn-primary" disabled="@busy" @onclick="SaveBindingAsync">@(editingBinding == null ? "Add Binding" : "Save Binding")</button>
+                        @if (editingBinding != null)
+                        {
+                            <button class="btn btn-outline-secondary ms-1" @onclick="CancelBinding">Cancel</button>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+    </SectionCard>
+
+    @* Locations *@
+    <SectionCard Title="Folders and apps" Subtitle="Paths served from another folder or passed to another app, like IIS virtual directories and applications." Flush="true" Class="mt-3">
+        @if (site.Settings.Locations.Count == 0)
+        {
+            <div class="card-body text-body-secondary">None. Everything is served from the site's own @(site.Settings.ContentKind == SiteContentKind.Static ? "folder" : "app").</div>
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table align-middle iigo-table mb-0">
+                    <thead>
+                        <tr>
+                            <th>Path</th>
+                            <th>Serves</th>
+                            <th class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (var i = 0; i < site.Settings.Locations.Count; i++)
+                        {
+                            var index = i;
+                            var location = site.Settings.Locations[i];
+                            <tr class="@(editingLocation == index ? "table-active" : "")">
+                                <td><code>@location.Path</code></td>
+                                <td>
+                                    <i class="bi @(location.Kind == LocationKind.Directory ? "bi-folder2" : "bi-box-arrow-right") me-1 text-body-secondary" aria-hidden="true"></i><code>@location.Target</code>
+                                    @if (location.Kind == LocationKind.Proxy)
+                                    {
+                                        <span class="small text-body-secondary ms-1">@(location.StripPrefix ? $"without {location.Path}" : $"with {location.Path}")</span>
+                                    }
+                                </td>
+                                <td class="text-end">
+                                    @if (canEdit)
+                                    {
+                                        <div class="row-actions">
+                                            <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="@(() => EditLocation(index))"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
+                                            <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="@(() => RemoveLocationAsync(index))"><i class="bi bi-trash me-1" aria-hidden="true"></i>Remove</button>
+                                        </div>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (canEdit && server != null)
+        {
+            <div class="card-body border-top">
+                <h3 class="h6">@(editingLocation == null ? "Add a folder or app" : "Change the path")</h3>
+                <div class="row g-3">
+                    <div class="col-md-3">
+                        <label for="location-path" class="form-label">Path</label>
+                        <input id="location-path" class="form-control font-monospace" @bind="locationForm.Path" placeholder="/images" />
+                    </div>
+                    <div class="col-md-3">
+                        <label for="location-kind" class="form-label">Serves</label>
+                        <select id="location-kind" class="form-select" @bind="locationForm.Kind">
+                            <option value="@LocationKind.Directory">Files from a folder</option>
+                            <option value="@LocationKind.Proxy">An app at an address</option>
+                        </select>
+                    </div>
+                    <div class="col-md-6">
+                        <label for="location-target" class="form-label">@(locationForm.Kind == LocationKind.Directory ? "Folder" : "App address")</label>
+                        <input id="location-target" class="form-control font-monospace" @bind="locationForm.Target" placeholder="@(locationForm.Kind == LocationKind.Directory ? "/srv/images" : "http://127.0.0.1:5001")" />
+                    </div>
+                    @if (locationForm.Kind == LocationKind.Proxy)
+                    {
+                        <div class="col-12">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="location-strip" @bind="locationForm.StripPrefix" />
+                                <label class="form-check-label" for="location-strip">Leave the path out of requests to the app (it gets /orders, not /api/orders)</label>
+                            </div>
+                        </div>
+                    }
+                    <div class="col-12 mt-1">
+                        @foreach (var message in errors.Where(x => x.Key.StartsWith("Locations")).Select(x => x.Value).Distinct())
+                        {
+                            <div class="invalid-feedback d-block">@message</div>
+                        }
+                    </div>
+                    <div class="col-12">
+                        <button class="btn btn-primary" disabled="@busy" @onclick="SaveLocationAsync">@(editingLocation == null ? "Add" : "Save")</button>
+                        @if (editingLocation != null)
+                        {
+                            <button class="btn btn-outline-secondary ms-1" @onclick="CancelLocation">Cancel</button>
+                        }
+                    </div>
+                </div>
+            </div>
+        }
+    </SectionCard>
+
+    <div class="row g-3 mt-0">
+        @* IP restrictions *@
+        <div class="col-lg-6">
+            <SectionCard Title="IP restrictions" Class="h-100">
+                <div class="mb-3">
+                    @foreach (var (mode, label) in new[] { (IpRestrictionMode.Off, "Anyone can reach the site"), (IpRestrictionMode.AllowListed, "Only the addresses below"), (IpRestrictionMode.BlockListed, "Everyone except the addresses below") })
+                    {
+                        <div class="form-check">
+                            <input class="form-check-input" type="radio" name="ip-mode" id="ip-@mode" disabled="@(!canEdit)" checked="@(draft.IpRestriction.Mode == mode)" @onchange="@(() => draft.IpRestriction.Mode = mode)" />
+                            <label class="form-check-label" for="ip-@mode">@label</label>
+                        </div>
+                    }
+                </div>
+                @if (draft.IpRestriction.Mode != IpRestrictionMode.Off)
+                {
+                    <label for="ip-addresses" class="form-label">Addresses</label>
+                    <textarea id="ip-addresses" class="form-control font-monospace @Invalid("IpRestriction")" rows="4" disabled="@(!canEdit)" @bind="ipAddresses" placeholder="@("203.0.113.7\n10.0.0.0/8")"></textarea>
+                    <div class="form-text">One address or range per line. Requests from a reverse proxy come from its address.</div>
+                }
+                <Error For="IpRestriction" Errors="errors" />
+                @if (canEdit)
+                {
+                    <button class="btn btn-primary mt-3" disabled="@(busy || server == null)" @onclick="SaveIpRestrictionAsync">Save</button>
+                }
+            </SectionCard>
+        </div>
+
+        @* HSTS *@
+        <div class="col-lg-6">
+            <SectionCard Title="HTTPS" Class="h-100">
+                <div class="form-check form-switch">
+                    <input class="form-check-input" type="checkbox" role="switch" id="redirect" @bind="draft.Hsts.RedirectHttpToHttps" disabled="@(!canEdit)" />
+                    <label class="form-check-label" for="redirect">Send http requests to https</label>
+                </div>
+                <div class="form-check form-switch mt-2">
+                    <input class="form-check-input" type="checkbox" role="switch" id="hsts" @bind="draft.Hsts.Enabled" disabled="@(!canEdit)" />
+                    <label class="form-check-label" for="hsts">HSTS: tell browsers to use https only</label>
+                </div>
+                @if (draft.Hsts.Enabled)
+                {
+                    <div class="row g-2 mt-1">
+                        <div class="col-sm-6">
+                            <label for="max-age" class="form-label">Max age (seconds)</label>
+                            <input id="max-age" type="number" min="0" class="form-control" @bind="draft.Hsts.MaxAge" disabled="@(!canEdit)" />
+                        </div>
+                        <div class="col-12">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="subdomains" @bind="draft.Hsts.IncludeSubDomains" disabled="@(!canEdit)" />
+                                <label class="form-check-label" for="subdomains">Include subdomains</label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="preload" @bind="draft.Hsts.Preload" disabled="@(!canEdit)" />
+                                <label class="form-check-label" for="preload">Preload</label>
+                            </div>
+                        </div>
+                    </div>
+                }
+                <Error For="Hsts" Errors="errors" />
+                @if (canEdit)
+                {
+                    <button class="btn btn-primary mt-3" disabled="@(busy || server == null)" @onclick="SaveHstsAsync">Save</button>
+                }
+            </SectionCard>
+        </div>
+
+        @* Limits *@
+        <div class="col-lg-6">
+            <SectionCard Title="Limits" Class="h-100">
+                <div class="row g-2">
+                    <div class="col-sm-6">
+                        <label for="body" class="form-label">Largest upload (MB)</label>
+                        <input id="body" type="number" min="0" max="@SiteValidator.MaxBodySizeMb" class="form-control" @bind="draft.Limits.MaxBodySizeMb" disabled="@(!canEdit)" />
+                        <div class="form-text">0 keeps the default: 1 MB on nginx, no limit on Caddy.</div>
+                    </div>
+                    <div class="col-sm-6">
+                        <label for="timeout" class="form-label">App timeout (seconds)</label>
+                        <input id="timeout" type="number" min="0" max="@SiteValidator.MaxProxyTimeoutSeconds" class="form-control" @bind="draft.Limits.ProxyTimeoutSeconds" disabled="@(!canEdit)" />
+                        <div class="form-text">How long to wait for an app to answer. 0 keeps the default.</div>
+                    </div>
+                </div>
+                <Error For="Limits" Errors="errors" />
+                @if (canEdit)
+                {
+                    <button class="btn btn-primary mt-3" disabled="@(busy || server == null)" @onclick="SaveLimitsAsync">Save</button>
+                }
+            </SectionCard>
+        </div>
+    </div>
+
+    @if (server != null && site.Settings.Bindings.Any(x => x.IsHttps))
+    {
+        <SiteCertificatesCard Site="site" Server="server" CanEdit="canEdit" OnChanged="@(() => LoadAsync(resetDraft: false))" />
+    }
+
+    @if (rendered != null)
+    {
+        <SectionCard Title="@($"{server?.Name} file")" Subtitle="Written from the settings above. Edits made to the file by hand are overwritten." Class="mt-3">
+            @if (!site.Enabled)
+            {
+                <p class="text-body-secondary small">The site is stopped, so @server?.Name doesn't load this file.</p>
+            }
+            <pre class="small mb-0"><code>@rendered</code></pre>
+        </SectionCard>
+    }
+}
+
+@code {
+    [Parameter]
+    public int Id { get; set; }
+
+    ConfirmDialog dialog = default!;
+    ManagedSite? site;
+    bool loaded, busy, canEdit, canDelete;
+    IWebServer? server;
+    string? serverProblem;
+    string? rendered;
+    List<ToastMessage> messages = [];
+    string? error, errorOutput;
+    IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
+
+    // Unsaved edits to the cards with a Save button. The tables save straight away.
+    string name = "";
+    SiteSettings draft = new();
+    string ipAddresses = "";
+    SiteBinding bindingForm = new();
+    int? editingBinding;
+    SiteLocation locationForm = new();
+    int? editingLocation;
+
+    IReadOnlyList<IIGO.Linux.Backends.ManagedBackend> backends = [];
+
+    string Target => $"Site {site?.Name} ({Id})";
+
+    string Invalid(string key) => errors.ContainsKey(key) ? "is-invalid" : "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditWebsites)).Succeeded;
+        canDelete = (await AuthorizationService.AuthorizeAsync(user, Feature.CreateWebsites)).Succeeded;
+        (server, serverProblem) = Sites.WebServer;
+        if (server != null)
+        {
+            // Reads the version, which decides how nginx files are written
+            try { await server.GetStatusAsync(); } catch (Exception ex) { Logger.LogWarning(ex, "Could not read the state of {Server}", server.Name); }
+        }
+        backends = await Backends.ListAsync();
+        await LoadAsync(resetDraft: true);
+    }
+
+    async Task LoadAsync(bool resetDraft)
+    {
+        site = await Sites.GetAsync(Id);
+        loaded = true;
+        if (site == null)
+            return;
+        rendered = Sites.Render(site);
+        if (resetDraft)
+        {
+            name = site.Name;
+            draft = site.Settings.Clone();
+            ipAddresses = string.Join('\n', draft.IpRestriction.Addresses);
+        }
+    }
+
+    /// <summary>Saves one change. On success the card's draft is refreshed from what was saved; the other cards keep their edits.</summary>
+    async Task<bool> SaveAsync(string action, Action<ManagedSite> change, Action<SiteSettings>? refresh = null)
+    {
+        if (!canEdit || site == null)
+            return false;
+        busy = true;
+        error = errorOutput = null;
+        errors = new Dictionary<string, string>();
+        try
+        {
+            var result = await Sites.UpdateAsync(Id, change);
+            if (result.Errors != null)
+            {
+                errors = result.Errors;
+                return false;
+            }
+
+            await Audit.RecordActionAsync(action, Target, result.Succeeded ? null : result.Message, result.Succeeded);
+            if (!result.Succeeded)
+            {
+                (error, errorOutput) = (result.Message, result.Output);
+                return false;
+            }
+
+            Toast(result.Notice is { } notice && notice != "Nothing changed." ? $"Saved. {notice}" : "Saved.");
+            await LoadAsync(resetDraft: false);
+            if (site != null)
+                refresh?.Invoke(site.Settings.Clone());
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "{Action} failed for {Target}", action, Target);
+            await Audit.RecordFailedActionAsync(action, Target, ex);
+            error = ex.Message;
+            return false;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    Task SaveGeneralAsync() => SaveAsync("Changed site settings", s =>
+    {
+        s.Name = name;
+        s.Settings.ContentKind = draft.ContentKind;
+        s.Settings.RootPath = draft.ContentKind != SiteContentKind.Proxy ? draft.RootPath : s.Settings.RootPath;
+        s.Settings.Upstream = draft.ContentKind == SiteContentKind.Proxy ? draft.Upstream : s.Settings.Upstream;
+        s.Settings.Backend = draft.ContentKind == SiteContentKind.Php ? draft.Backend : null;
+        s.Settings.Logging = draft.Logging;
+    }, saved =>
+    {
+        name = site!.Name;
+        (draft.ContentKind, draft.RootPath, draft.Upstream, draft.Backend, draft.Logging) = (saved.ContentKind, saved.RootPath, saved.Upstream, saved.Backend, saved.Logging);
+    });
+
+    Task SaveIpRestrictionAsync() => SaveAsync("Changed site IP restrictions", s =>
+    {
+        s.Settings.IpRestriction = new IpRestriction
+        {
+            Mode = draft.IpRestriction.Mode,
+            Addresses = [.. ipAddresses.Split(['\n', ',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)],
+        };
+    }, saved =>
+    {
+        draft.IpRestriction = saved.IpRestriction;
+        ipAddresses = string.Join('\n', saved.IpRestriction.Addresses);
+    });
+
+    Task SaveHstsAsync() => SaveAsync("Changed site HSTS", s => s.Settings.Hsts = Copy(draft.Hsts), saved => draft.Hsts = saved.Hsts);
+
+    Task SaveLimitsAsync() => SaveAsync("Changed site limits", s => s.Settings.Limits = Copy(draft.Limits), saved => draft.Limits = saved.Limits);
+
+    static T Copy<T>(T value) => System.Text.Json.JsonSerializer.Deserialize<T>(System.Text.Json.JsonSerializer.Serialize(value))!;
+
+    void EditBinding(int index)
+    {
+        editingBinding = index;
+        bindingForm = site!.Settings.Bindings[index].Copy();
+        errors = new Dictionary<string, string>();
+    }
+
+    void CancelBinding()
+    {
+        editingBinding = null;
+        bindingForm = new SiteBinding();
+        errors = new Dictionary<string, string>();
+    }
+
+    async Task SaveBindingAsync()
+    {
+        var binding = bindingForm.Copy();
+        var index = editingBinding;
+        var saved = await SaveAsync(index == null ? "Added site binding" : "Changed site binding", s =>
+        {
+            if (index == null)
+                s.Settings.Bindings.Add(binding);
+            else
+                s.Settings.Bindings[index.Value] = binding;
+        });
+        if (saved)
+            CancelBinding();
+    }
+
+    async Task RemoveBindingAsync(int index)
+    {
+        var binding = site!.Settings.Bindings[index];
+        var confirmed = await dialog.ShowAsync(
+            title: "Remove this binding?",
+            message1: $"The site stops answering on {binding.Protocol} {binding.BindingInformation}.",
+            message2: "Do you want to proceed?");
+        if (confirmed && await SaveAsync("Removed site binding", s => s.Settings.Bindings.RemoveAt(index)))
+            CancelBinding();
+    }
+
+    void EditLocation(int index)
+    {
+        editingLocation = index;
+        locationForm = site!.Settings.Locations[index].Copy();
+        errors = new Dictionary<string, string>();
+    }
+
+    void CancelLocation()
+    {
+        editingLocation = null;
+        locationForm = new SiteLocation();
+        errors = new Dictionary<string, string>();
+    }
+
+    async Task SaveLocationAsync()
+    {
+        var location = locationForm.Copy();
+        var index = editingLocation;
+        var saved = await SaveAsync(index == null ? $"Added {location.Path} to site" : $"Changed {location.Path} on site", s =>
+        {
+            if (index == null)
+                s.Settings.Locations.Add(location);
+            else
+                s.Settings.Locations[index.Value] = location;
+        });
+        if (saved)
+            CancelLocation();
+    }
+
+    async Task RemoveLocationAsync(int index)
+    {
+        var location = site!.Settings.Locations[index];
+        var confirmed = await dialog.ShowAsync(
+            title: $"Remove {location.Path}?",
+            message1: $"Requests for {location.Path} will go to the site's own {(site.Settings.ContentKind == SiteContentKind.Static ? "folder" : "app")}.",
+            message2: "Do you want to proceed?");
+        if (confirmed && await SaveAsync($"Removed {location.Path} from site", s => s.Settings.Locations.RemoveAt(index)))
+            CancelLocation();
+    }
+
+    Task SetEnabledAsync(bool enabled) => SaveAsync(enabled ? "Started site" : "Stopped site", s => s.Enabled = enabled);
+
+    async Task ReloadAsync()
+    {
+        if (!canEdit)
+            return;
+        busy = true;
+        error = errorOutput = null;
+        var result = await Sites.ReloadAsync();
+        await Audit.RecordActionAsync("Reloaded web server", Target, result.Succeeded ? null : result.Message, result.Succeeded);
+        if (result.Succeeded)
+            Toast(result.Notice ?? "Reloaded.");
+        else
+            (error, errorOutput) = (result.Message, result.Output);
+        busy = false;
+    }
+
+    async Task DeleteAsync()
+    {
+        if (!canDelete || site == null)
+            return;
+        var confirmed = await dialog.ShowAsync(
+            title: $"Delete {site.Name}?",
+            message1: $"This removes the site from {server?.Name} and from the panel. Its files on disk are kept.",
+            message2: "Do you want to proceed?");
+        if (!confirmed)
+            return;
+
+        busy = true;
+        var target = Target;
+        var result = await Sites.DeleteAsync(Id);
+        await Audit.RecordActionAsync("Deleted site", target, result.Succeeded ? null : result.Message, result.Succeeded);
+        busy = false;
+        if (result.Succeeded)
+            Navigation.NavigateTo("/websites");
+        else
+            (error, errorOutput) = (result.Message, result.Output);
+    }
+
+    void Toast(string message) => messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = message });
+}

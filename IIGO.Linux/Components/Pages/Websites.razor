@@ -1,0 +1,323 @@
+@page "/websites"
+@inject SiteService Sites
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IAuthorizationService AuthorizationService
+@inject AuditLogService Audit
+@inject ILogger<Websites> Logger
+@attribute [Authorize(Policy = Feature.ViewWebsites)]
+@rendermode InteractiveServer
+
+<PageTitle>Websites</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+<ConfirmDialog @ref="dialog" />
+
+<PageHeader Title="Websites" Subtitle="@subtitle">
+    <Actions>
+        @if (canCreate && server != null)
+        {
+            <a href="/websites/new" class="btn btn-primary"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add Website</a>
+        }
+        <a href="/httpsmonitor" class="btn btn-outline-secondary"><i class="bi bi-shield-check me-1" aria-hidden="true"></i>HTTPS Monitor</a>
+        <button @onclick="LoadAsync" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+    </Actions>
+</PageHeader>
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (sites == null)
+{
+    <LoadingState />
+}
+else
+{
+    @if (server == null)
+    {
+        <div class="alert alert-warning" role="alert"><i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>@serverProblem</div>
+    }
+    else if (status != null)
+    {
+        @if (!status.SitesIncluded)
+        {
+            <div class="alert alert-warning d-flex flex-wrap align-items-center gap-2" role="alert">
+                <div class="flex-grow-1">
+                    <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>@status.Problem
+                    @if (status.Kind == WebServerKind.Caddy)
+                    {
+                        <div class="small mt-1">Setting it up adds one line, <code>@CaddyWebServer.ImportLine</code>, to the end of the Caddyfile. Caddy checks the result before it's used.</div>
+                    }
+                </div>
+                @if (status.Kind == WebServerKind.Caddy && isAdmin)
+                {
+                    <button class="btn btn-sm btn-warning" disabled="@busy" @onclick="IncludeSitesAsync">Set up Caddy</button>
+                }
+            </div>
+        }
+        else if (!status.Running)
+        {
+            <div class="alert alert-warning" role="alert"><i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>@status.Name isn't running. Changes are saved and checked, and it uses them when it starts.</div>
+        }
+    }
+
+    <SectionCard Flush="true">
+        @if (sites.Count == 0)
+        {
+            <EmptyState Icon="bi-globe2" Title="No websites" Message="@(server == null ? "Install nginx or Caddy to add websites." : "Add a website to serve a folder or an app.")" />
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-hover align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Status</th>
+                            <th>Bindings</th>
+                            <th>Serves</th>
+                            <th class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var site in sites)
+                        {
+                            var bindings = string.Join("; ", site.Settings.Bindings.Select(Describe));
+                            var serves = site.Settings.ContentKind switch
+                            {
+                                SiteContentKind.Proxy => site.Settings.Upstream,
+                                SiteContentKind.Php => $"{site.Settings.RootPath} (PHP: {site.Settings.Backend})",
+                                _ => site.Settings.RootPath,
+                            };
+                            <tr>
+                                <td><a class="fw-semibold" href="/websites/@site.Id">@site.Name</a></td>
+                                <td><StatusBadge Status="@site.State" /></td>
+                                <td><div class="cell-truncate" title="@bindings">@bindings</div></td>
+                                <td>
+                                    <div class="cell-truncate" title="@serves">
+                                        <i class="bi @(site.Settings.ContentKind == SiteContentKind.Proxy ? "bi-box-arrow-right" : "bi-folder2") me-1 text-body-secondary" aria-hidden="true"></i>@serves
+                                    </div>
+                                </td>
+                                <td class="text-end">
+                                    <div class="row-actions">
+                                        @if (canEdit && server != null)
+                                        {
+                                            @if (site.Enabled)
+                                            {
+                                                <button disabled="@busy" @onclick="@(() => SetEnabledAsync(site, false))" class="btn btn-sm btn-outline-danger"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
+                                            }
+                                            else
+                                            {
+                                                <button disabled="@busy" @onclick="@(() => SetEnabledAsync(site, true))" class="btn btn-sm btn-outline-success"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
+                                            }
+                                        }
+                                        @if (canCreate && server != null)
+                                        {
+                                            <button disabled="@busy" @onclick="@(() => DeleteAsync(site))" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </SectionCard>
+
+    @if (status != null)
+    {
+        <SectionCard Title="Web server" Class="mt-3">
+            <Actions>
+                @if (isAdmin)
+                {
+                    <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="ReloadAsync"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Reload @status.Name</button>
+                    <button class="btn btn-sm btn-outline-secondary" disabled="@busy" @onclick="RewriteAllAsync" title="Writes every site's file again, such as after an upgrade"><i class="bi bi-file-earmark-arrow-down me-1" aria-hidden="true"></i>Rewrite site files</button>
+                }
+            </Actions>
+            <ChildContent>
+                <dl class="row mb-0">
+                    <dt class="col-sm-3">Server</dt>
+                    <dd class="col-sm-9">@status.Name @status.Version</dd>
+                    <dt class="col-sm-3">State</dt>
+                    <dd class="col-sm-9"><StatusBadge Status="@(status.Running ? "Started" : "Stopped")" Text="@(status.Running ? "Running" : "Not running")" /></dd>
+                    <dt class="col-sm-3">Site files</dt>
+                    <dd class="col-sm-9"><code>@status.ConfigLocation</code></dd>
+                </dl>
+            </ChildContent>
+        </SectionCard>
+    }
+
+    @if (unmanaged.Count > 0)
+    {
+        <SectionCard Title="Other sites" Subtitle="@($"In {server?.Name}'s own files. The panel shows them but doesn't change them.")" Flush="true" Class="mt-3">
+            <div class="table-responsive">
+                <table class="table align-middle iigo-table mb-0">
+                    <thead>
+                        <tr>
+                            <th>File</th>
+                            <th>Serves</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var site in unmanaged)
+                        {
+                            <tr>
+                                <td><code>@site.File</code></td>
+                                <td>@(site.Addresses.Count == 0 ? "–" : string.Join(", ", site.Addresses))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </SectionCard>
+    }
+}
+
+@code {
+    ConfirmDialog dialog = default!;
+    List<ManagedSite>? sites;
+    IWebServer? server;
+    string? serverProblem;
+    WebServerStatus? status;
+    IReadOnlyList<UnmanagedSite> unmanaged = [];
+    List<ToastMessage> messages = [];
+    string? error, errorOutput;
+    bool canEdit, canCreate, isAdmin, busy;
+
+    string subtitle => server == null ? "Sites served by nginx or Caddy on this server." : $"Sites served by {server.Name} on this server.";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditWebsites)).Succeeded;
+        canCreate = (await AuthorizationService.AuthorizeAsync(user, Feature.CreateWebsites)).Succeeded;
+        isAdmin = user.IsInRole("Administrator");
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        sites = await Sites.ListAsync();
+        (server, serverProblem) = Sites.WebServer;
+        status = null;
+        unmanaged = [];
+        if (server != null)
+        {
+            try
+            {
+                status = await server.GetStatusAsync();
+                unmanaged = await server.GetUnmanagedSitesAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Could not read the state of {Server}", server.Name);
+                serverProblem = $"Could not read the state of {server.Name}: {ex.Message}";
+            }
+        }
+    }
+
+    static string Describe(SiteBinding binding) =>
+        $"{binding.Protocol}://{(binding.HostName == "" ? binding.Address : binding.HostName)}:{binding.Port}";
+
+    async Task SetEnabledAsync(ManagedSite site, bool enabled)
+    {
+        if (!canEdit)
+            return;
+        await RunAsync(enabled ? "Started site" : "Stopped site", site, () => Sites.SetEnabledAsync(site.Id, enabled),
+            $"{site.Name} {(enabled ? "started" : "stopped")}.");
+    }
+
+    async Task DeleteAsync(ManagedSite site)
+    {
+        if (!canCreate)
+            return;
+        var confirmed = await dialog.ShowAsync(
+            title: $"Delete {site.Name}?",
+            message1: $"This removes the site from {server?.Name} and from the panel. Its files on disk are kept.",
+            message2: "Do you want to proceed?");
+        if (confirmed)
+            await RunAsync("Deleted site", site, () => Sites.DeleteAsync(site.Id), $"{site.Name} deleted.");
+    }
+
+    async Task RunAsync(string action, ManagedSite site, Func<Task<SiteResult>> change, string done)
+    {
+        busy = true;
+        error = errorOutput = null;
+        var target = $"Site {site.Name} ({site.Id})";
+        try
+        {
+            var result = await change();
+            await Audit.RecordActionAsync(action, target, result.Succeeded ? null : result.Message, result.Succeeded);
+            if (result.Succeeded)
+                Toast(result.Notice != null && result.Notice != "Nothing changed." ? $"{done} {result.Notice}" : done);
+            else
+                (error, errorOutput) = (result.Message, result.Output);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "{Action} failed for {Target}", action, target);
+            await Audit.RecordFailedActionAsync(action, target, ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+        await LoadAsync();
+    }
+
+    async Task ReloadAsync()
+    {
+        if (!isAdmin)
+            return;
+        busy = true;
+        var result = await Sites.ReloadAsync();
+        await Audit.RecordActionAsync("Reloaded web server", server?.Name, result.Succeeded ? null : result.Message, result.Succeeded);
+        if (result.Succeeded)
+            Toast(result.Notice ?? "Reloaded.");
+        else
+            (error, errorOutput) = (result.Message, result.Output);
+        busy = false;
+        await LoadAsync();
+    }
+
+    async Task RewriteAllAsync()
+    {
+        if (!isAdmin)
+            return;
+        busy = true;
+        var result = await Sites.RewriteAllAsync();
+        await Audit.RecordActionAsync("Rewrote site files", server?.Name, result.Message, result.Succeeded);
+        if (result.Succeeded)
+            Toast(result.Notice ?? "Done.");
+        else
+            (error, errorOutput) = (result.Message, result.Output);
+        busy = false;
+        await LoadAsync();
+    }
+
+    async Task IncludeSitesAsync()
+    {
+        if (!isAdmin || server == null)
+            return;
+        busy = true;
+        error = errorOutput = null;
+        try
+        {
+            var result = await server.IncludeSitesAsync();
+            await Audit.RecordActionAsync("Set up the web server for panel sites", server.Name, result.Notice);
+            Toast(result.Notice ?? $"{server.Name} now loads the panel's sites.");
+        }
+        catch (WebServerException ex)
+        {
+            await Audit.RecordFailedActionAsync("Set up the web server for panel sites", server.Name, ex);
+            (error, errorOutput) = (ex.Message, ex.Output);
+        }
+        finally
+        {
+            busy = false;
+        }
+        await LoadAsync();
+    }
+
+    void Toast(string message) => messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = message });
+}

@@ -1,0 +1,115 @@
+@page "/websites/new"
+@inject SiteService Sites
+@inject NavigationManager Navigation
+@inject AuditLogService Audit
+@inject IIGO.Linux.Backends.BackendService Backends
+@attribute [Authorize(Policy = Feature.CreateWebsites)]
+@rendermode InteractiveServer
+
+<PageTitle>Add Website</PageTitle>
+
+<PageHeader Title="Add Website" Subtitle="@(server == null ? "" : $"Writes the site for {server.Name}, which checks it before it's used.")" ParentText="Websites" ParentHref="/websites" />
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (server == null)
+{
+    <div class="alert alert-warning" role="alert">@serverProblem</div>
+}
+else
+{
+    <SectionCard>
+        <form @onsubmit="CreateAsync" @onsubmit:preventDefault="true">
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <label for="name" class="form-label">Name</label>
+                    <input id="name" class="form-control @Invalid("Name")" @bind="name" maxlength="@SiteValidator.MaxNameLength" />
+                    <Error For="Name" Errors="errors" />
+                    <div class="form-text">Shown in the panel. The site's file is named by its number, so renaming is safe.</div>
+                </div>
+
+                <SiteContentFields Settings="settings" Errors="errors" Backends="backends" />
+
+                <div class="col-12"><h2 class="h6 mb-0 mt-2">First binding</h2><div class="form-text mt-0">Add more on the site's page.</div></div>
+                <BindingFields Binding="binding" AutomaticCertificates="server.SupportsAutomaticCertificates" AutomaticLabel="@CertificateText.AutomaticLabel(server)" AutomaticHelp="@CertificateText.AutomaticHelp(server)" />
+                <div class="col-12 mt-0"><Error For="Bindings[0]" Errors="errors" /><Error For="Bindings" Errors="errors" /></div>
+
+                <div class="col-12">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="start" @bind="start" />
+                        <label class="form-check-label" for="start">Start the site now</label>
+                    </div>
+                </div>
+
+                <div class="col-12">
+                    <button type="submit" class="btn btn-primary" disabled="@busy">
+                        @if (busy)
+                        {
+                            <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                        }
+                        Add Website
+                    </button>
+                    <a href="/websites" class="btn btn-outline-secondary ms-1">Cancel</a>
+                </div>
+            </div>
+        </form>
+    </SectionCard>
+}
+
+@code {
+    IWebServer? server;
+    string? serverProblem;
+    string name = "";
+    bool start = true;
+    bool busy;
+    readonly SiteSettings settings = new();
+    readonly SiteBinding binding = new();
+    IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
+    string? error, errorOutput;
+
+    IReadOnlyList<IIGO.Linux.Backends.ManagedBackend> backends = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        (server, serverProblem) = Sites.WebServer;
+        backends = await Backends.ListAsync();
+    }
+
+    string Invalid(string key) => errors.ContainsKey(key) ? "is-invalid" : "";
+
+    async Task CreateAsync()
+    {
+        busy = true;
+        error = errorOutput = null;
+        errors = new Dictionary<string, string>();
+        try
+        {
+            var candidate = settings.Clone();
+            candidate.Bindings = [binding.Copy()];
+            if (candidate.ContentKind != SiteContentKind.Proxy)
+                candidate.Upstream = null;
+            if (candidate.ContentKind == SiteContentKind.Proxy)
+                candidate.RootPath = null;
+            if (candidate.ContentKind != SiteContentKind.Php)
+                candidate.Backend = null;
+
+            var result = await Sites.CreateAsync(name, candidate, start);
+            if (result.Errors != null)
+            {
+                errors = result.Errors;
+                return;
+            }
+
+            await Audit.RecordActionAsync("Created site", $"Site {name.Trim()}{(result.Site == null ? "" : $" ({result.Site.Id})")}",
+                result.Succeeded ? null : result.Message, result.Succeeded);
+            if (result.Succeeded)
+                Navigation.NavigateTo($"/websites/{result.Site!.Id}");
+            else
+                (error, errorOutput) = (result.Message, result.Output);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

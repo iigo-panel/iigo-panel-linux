@@ -1,0 +1,84 @@
+@* What a site serves: a folder, an app at an address, or PHP run by a backend. For Add Website and the site's page. *@
+@using IIGO.Linux.Backends
+
+<div class="col-12">
+    <span class="form-label d-block">Serves</span>
+    @foreach (var (kind, label) in Kinds)
+    {
+        <div class="form-check form-check-inline">
+            <input class="form-check-input" type="radio" id="kind-@kind" name="content-kind" disabled="@Disabled" checked="@(Settings.ContentKind == kind)" @onchange="@(() => Settings.ContentKind = kind)" />
+            <label class="form-check-label" for="kind-@kind">@label</label>
+        </div>
+    }
+</div>
+
+@if (Settings.ContentKind is SiteContentKind.Static or SiteContentKind.Php)
+{
+    <div class="col-md-8">
+        <label for="root" class="form-label">Folder</label>
+        <input id="root" class="form-control font-monospace @Invalid("RootPath")" @bind="Settings.RootPath" disabled="@Disabled" placeholder="/var/www/example" />
+        <Error For="RootPath" Errors="Errors" />
+        <div class="form-text">The web server's account (www-data for nginx, caddy for Caddy) needs to be able to read it.</div>
+    </div>
+}
+@if (Settings.ContentKind == SiteContentKind.Php)
+{
+    var pools = Backends.Where(x => x.Kind == BackendKind.PhpFpm).ToList();
+    <div class="col-md-4">
+        <label for="php-backend" class="form-label">PHP-FPM backend</label>
+        <select id="php-backend" class="form-select @Invalid("Backend")" @bind="Settings.Backend" disabled="@Disabled">
+            <option value="">Choose…</option>
+            @foreach (var pool in pools)
+            {
+                <option value="@pool.Name">@pool.Name (PHP @pool.Settings.PhpVersion)</option>
+            }
+        </select>
+        <Error For="Backend" Errors="Errors" />
+        @if (pools.Count == 0)
+        {
+            <div class="form-text">Add a PHP-FPM pool on the <a href="/backends/new">Backends</a> page first.</div>
+        }
+    </div>
+}
+@if (Settings.ContentKind == SiteContentKind.Proxy)
+{
+    var addresses = Backends.Where(x => x.Settings.Address != null).ToList();
+    <div class="col-md-8">
+        <label for="upstream" class="form-label">App address</label>
+        <input id="upstream" class="form-control font-monospace @Invalid("Upstream")" @bind="Settings.Upstream" disabled="@Disabled" placeholder="http://127.0.0.1:5000" list="backend-addresses" />
+        <datalist id="backend-addresses">
+            @foreach (var backend in addresses)
+            {
+                <option value="@backend.Settings.Address">@backend.Name</option>
+            }
+        </datalist>
+        <Error For="Upstream" Errors="Errors" />
+        @if (addresses.Count > 0)
+        {
+            <div class="form-text">Suggests the addresses of your backends.</div>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public SiteSettings Settings { get; set; } = default!;
+
+    [Parameter]
+    public bool Disabled { get; set; }
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string> Errors { get; set; } = new Dictionary<string, string>();
+
+    [Parameter]
+    public IReadOnlyList<ManagedBackend> Backends { get; set; } = [];
+
+    static readonly (SiteContentKind Kind, string Label)[] Kinds =
+    [
+        (SiteContentKind.Static, "Files from a folder"),
+        (SiteContentKind.Php, "PHP, run by a backend"),
+        (SiteContentKind.Proxy, "An app at an address"),
+    ];
+
+    string Invalid(string key) => Errors.ContainsKey(key) ? "is-invalid" : "";
+}

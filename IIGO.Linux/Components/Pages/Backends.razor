@@ -1,0 +1,194 @@
+@page "/backends"
+@using IIGO.Linux.Backends
+@inject BackendService BackendService
+@inject SiteService Sites
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject IAuthorizationService AuthorizationService
+@inject AuditLogService Audit
+@inject ILogger<Backends> Logger
+@attribute [Authorize(Policy = Feature.ViewBackends)]
+@rendermode InteractiveServer
+
+<PageTitle>Backends</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+<ConfirmDialog @ref="dialog" />
+
+<PageHeader Title="Backends" Subtitle="The programs and PHP-FPM pools behind your sites. They take the place of app pools.">
+    <Actions>
+        @if (canCreate)
+        {
+            <a href="/backends/new" class="btn btn-primary"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add Backend</a>
+        }
+        <a href="/backendmonitor" class="btn btn-outline-secondary"><i class="bi bi-heart-pulse me-1" aria-hidden="true"></i>Backend Monitor</a>
+        <button @onclick="LoadAsync" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+    </Actions>
+</PageHeader>
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (backends == null)
+{
+    <LoadingState />
+}
+else
+{
+    @if (BackendService.Problem(BackendKind.Systemd) is string systemdProblem)
+    {
+        <div class="alert alert-warning" role="alert"><i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>@systemdProblem</div>
+    }
+
+    <SectionCard Flush="true">
+        @if (backends.Count == 0)
+        {
+            <EmptyState Icon="bi-boxes" Title="No backends" Message="Add one to run an app or PHP for your sites." />
+        }
+        else
+        {
+            <div class="table-responsive">
+                <table class="table table-hover align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Status</th>
+                            <th>Kind</th>
+                            <th>Runs</th>
+                            <th>Used by</th>
+                            <th class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var backend in backends)
+                        {
+                            var status = statuses.GetValueOrDefault(backend.Id);
+                            var runs = Runs(backend);
+                            var usedBy = BackendService.UsedBy(backend, sites);
+                            <tr>
+                                <td><a class="fw-semibold" href="/backends/@backend.Id">@backend.Name</a></td>
+                                <td>
+                                    @if (status == null)
+                                    {
+                                        <span class="text-body-secondary">…</span>
+                                    }
+                                    else
+                                    {
+                                        <StatusBadge Status="@status.State" Variant="@BackendStatusText.Variant(status)" />
+                                    }
+                                </td>
+                                <td>@BackendStatusText.Kind(backend.Kind)</td>
+                                <td><div class="cell-truncate font-monospace small" title="@runs">@runs</div></td>
+                                <td>@(usedBy.Count == 0 ? "–" : string.Join(", ", usedBy))</td>
+                                <td class="text-end">
+                                    <div class="row-actions">
+                                        @if (canEdit && backend.Kind != BackendKind.External)
+                                        {
+                                            @if (backend.Enabled)
+                                            {
+                                                <button disabled="@busy" @onclick="@(() => RestartAsync(backend))" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>@(backend.Kind == BackendKind.PhpFpm ? "Recycle" : "Restart")</button>
+                                                <button disabled="@busy" @onclick="@(() => SetEnabledAsync(backend, false))" class="btn btn-sm btn-outline-danger"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
+                                            }
+                                            else
+                                            {
+                                                <button disabled="@busy" @onclick="@(() => SetEnabledAsync(backend, true))" class="btn btn-sm btn-outline-success"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
+                                            }
+                                        }
+                                        @if (canCreate)
+                                        {
+                                            <button disabled="@busy" @onclick="@(() => DeleteAsync(backend))" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </SectionCard>
+}
+
+@code {
+    ConfirmDialog dialog = default!;
+    List<ManagedBackend>? backends;
+    List<ManagedSite> sites = [];
+    Dictionary<int, BackendStatus> statuses = [];
+    List<ToastMessage> messages = [];
+    string? error, errorOutput;
+    bool canEdit, canCreate, busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditBackends)).Succeeded;
+        canCreate = (await AuthorizationService.AuthorizeAsync(user, Feature.CreateBackends)).Succeeded;
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        backends = await BackendService.ListAsync();
+        sites = await Sites.ListAsync();
+        // Checked together, so a slow external address doesn't hold up the rest
+        var checks = backends.Select(async x => (x.Id, Status: await BackendService.GetStatusAsync(x)));
+        statuses = (await Task.WhenAll(checks)).ToDictionary(x => x.Id, x => x.Status);
+    }
+
+    static string? Runs(ManagedBackend backend) => backend.Kind switch
+    {
+        BackendKind.Systemd => backend.Settings.Command,
+        BackendKind.PhpFpm => $"PHP {backend.Settings.PhpVersion} as {backend.Settings.User}",
+        _ => backend.Settings.Address,
+    };
+
+    Task SetEnabledAsync(ManagedBackend backend, bool enabled) =>
+        RunAsync(enabled ? "Started backend" : "Stopped backend", backend, () => BackendService.SetEnabledAsync(backend.Id, enabled),
+            $"{backend.Name} {(enabled ? "started" : "stopped")}.");
+
+    Task RestartAsync(ManagedBackend backend) =>
+        RunAsync(backend.Kind == BackendKind.PhpFpm ? "Recycled backend" : "Restarted backend", backend, () => BackendService.RestartAsync(backend.Id), $"{backend.Name} restarted.");
+
+    async Task DeleteAsync(ManagedBackend backend)
+    {
+        if (!canCreate)
+            return;
+        var confirmed = await dialog.ShowAsync(
+            title: $"Delete {backend.Name}?",
+            message1: backend.Kind == BackendKind.External
+                ? "This removes it from the panel and the monitor."
+                : "This stops it and removes its files from systemd or PHP-FPM. The app's own files are kept.",
+            message2: "Do you want to proceed?");
+        if (confirmed)
+            await RunAsync("Deleted backend", backend, () => BackendService.DeleteAsync(backend.Id), $"{backend.Name} deleted.");
+    }
+
+    async Task RunAsync(string action, ManagedBackend backend, Func<Task<BackendResult>> change, string done)
+    {
+        if (!canEdit && !canCreate)
+            return;
+        busy = true;
+        error = errorOutput = null;
+        var target = $"Backend {backend.Name} ({backend.Id})";
+        try
+        {
+            var result = await change();
+            await Audit.RecordActionAsync(action, target, result.Succeeded && result.Error == null ? null : result.Message, result.Succeeded);
+            if (result.Succeeded && result.Error == null)
+                Toast(result.Notice is { } notice && notice != "Nothing changed." ? notice : done);
+            else
+                (error, errorOutput) = (result.Message, result.Output);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "{Action} failed for {Target}", action, target);
+            await Audit.RecordFailedActionAsync(action, target, ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+        await LoadAsync();
+    }
+
+    void Toast(string message) => messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = message });
+}

@@ -1,0 +1,95 @@
+@* The fields of one binding, for the Add Website page and the site's Bindings card *@
+<div class="col-sm-4 col-lg-2">
+    <label for="@Id("protocol")" class="form-label">Protocol</label>
+    <select id="@Id("protocol")" class="form-select" value="@Binding.Protocol" @onchange="ProtocolChanged">
+        <option value="http">http</option>
+        <option value="https">https</option>
+    </select>
+</div>
+<div class="col-sm-8 col-lg-4">
+    <label for="@Id("host")" class="form-label">Host name</label>
+    <input id="@Id("host")" class="form-control" @bind="Binding.HostName" placeholder="example.com" />
+    <div class="form-text">Blank answers any host name.</div>
+</div>
+<div class="col-sm-8 col-lg-4">
+    <label for="@Id("address")" class="form-label">IP address</label>
+    <input id="@Id("address")" class="form-control" @bind="Binding.Address" placeholder="*" />
+    <div class="form-text">* for every address.</div>
+</div>
+<div class="col-sm-4 col-lg-2">
+    <label for="@Id("port")" class="form-label">Port</label>
+    <input id="@Id("port")" type="number" min="1" max="65535" class="form-control" @bind="Binding.Port" />
+</div>
+
+@if (Binding.IsHttps)
+{
+    <div class="col-12">
+        <span class="form-label d-block">Certificate</span>
+        @if (AutomaticCertificates)
+        {
+            <div class="form-check form-check-inline">
+                <input class="form-check-input" type="radio" id="@Id("cert-auto")" name="@Id("cert")" checked="@(Binding.Certificate == CertificateSource.Automatic)" @onchange="@(() => Binding.Certificate = CertificateSource.Automatic)" />
+                <label class="form-check-label" for="@Id("cert-auto")">@AutomaticLabel</label>
+            </div>
+        }
+        <div class="form-check form-check-inline">
+            <input class="form-check-input" type="radio" id="@Id("cert-files")" name="@Id("cert")" checked="@(Binding.Certificate == CertificateSource.Files || !AutomaticCertificates)" @onchange="@(() => Binding.Certificate = CertificateSource.Files)" />
+            <label class="form-check-label" for="@Id("cert-files")">Certificate files</label>
+        </div>
+    </div>
+    @if (Binding.Certificate == CertificateSource.Automatic && AutomaticCertificates && AutomaticHelp != null)
+    {
+        <div class="col-12 form-text mt-0">@AutomaticHelp</div>
+    }
+    @if (Binding.Certificate == CertificateSource.Files || !AutomaticCertificates)
+    {
+        <div class="col-md-6">
+            <label for="@Id("cert-path")" class="form-label">Certificate (PEM, with the chain)</label>
+            <input id="@Id("cert-path")" class="form-control font-monospace" @bind="Binding.CertificatePath" placeholder="/etc/letsencrypt/live/example.com/fullchain.pem" />
+        </div>
+        <div class="col-md-6">
+            <label for="@Id("key-path")" class="form-label">Private key (PEM)</label>
+            <input id="@Id("key-path")" class="form-control font-monospace" @bind="Binding.KeyPath" placeholder="/etc/letsencrypt/live/example.com/privkey.pem" />
+        </div>
+    }
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public SiteBinding Binding { get; set; } = new();
+
+    [Parameter]
+    public bool AutomaticCertificates { get; set; }
+
+    [Parameter]
+    public string IdPrefix { get; set; } = "binding";
+
+    /// <summary>Names who gets the automatic certificate</summary>
+    [Parameter]
+    public string AutomaticLabel { get; set; } = "Automatic";
+
+    /// <summary>Shown under the choice when Automatic is picked</summary>
+    [Parameter]
+    public string? AutomaticHelp { get; set; }
+
+    string Id(string name) => $"{IdPrefix}-{name}";
+
+    protected override void OnParametersSet()
+    {
+        if (!AutomaticCertificates)
+            Binding.Certificate = CertificateSource.Files;
+    }
+
+    void ProtocolChanged(ChangeEventArgs e)
+    {
+        var protocol = e.Value?.ToString() ?? "http";
+        // Moves the port along with the protocol, unless it was changed by hand
+        if (protocol == "https" && Binding.Port == 80)
+            Binding.Port = 443;
+        else if (protocol == "http" && Binding.Port == 443)
+            Binding.Port = 80;
+        Binding.Protocol = protocol;
+        if (!AutomaticCertificates)
+            Binding.Certificate = CertificateSource.Files;
+    }
+}

@@ -1,0 +1,86 @@
+@page "/backends/new"
+@using IIGO.Linux.Backends
+@inject BackendService BackendService
+@inject NavigationManager Navigation
+@inject AuditLogService Audit
+@attribute [Authorize(Policy = Feature.CreateBackends)]
+@rendermode InteractiveServer
+
+<PageTitle>Add Backend</PageTitle>
+
+<PageHeader Title="Add Backend" Subtitle="A program the panel runs as a service, a PHP-FPM pool, or an app it only watches." ParentText="Backends" ParentHref="/backends" />
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+<SectionCard>
+    <form @onsubmit="CreateAsync" @onsubmit:preventDefault="true">
+        <BackendFields Backend="draft" IsNew="true" Errors="errors" PhpVersions="BackendService.PhpVersions" Problems="problems" />
+
+        @if (draft.Kind != BackendKind.External)
+        {
+            <div class="form-check mt-3">
+                <input class="form-check-input" type="checkbox" id="start" @bind="draft.Enabled" />
+                <label class="form-check-label" for="start">Start it now, and whenever the server starts</label>
+            </div>
+        }
+
+        <div class="mt-3">
+            <button type="submit" class="btn btn-primary" disabled="@busy">
+                @if (busy)
+                {
+                    <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                }
+                Add Backend
+            </button>
+            <a href="/backends" class="btn btn-outline-secondary ms-1">Cancel</a>
+        </div>
+    </form>
+</SectionCard>
+
+@code {
+    ManagedBackend draft = new();
+    Dictionary<BackendKind, string> problems = [];
+    IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
+    string? error, errorOutput;
+    bool busy;
+
+    protected override void OnInitialized()
+    {
+        foreach (var kind in Enum.GetValues<BackendKind>())
+        {
+            if (BackendService.Problem(kind) is string problem)
+                problems[kind] = problem;
+        }
+        // The first kind this server can run
+        draft.Kind = Enum.GetValues<BackendKind>().First(x => !problems.ContainsKey(x));
+        draft.Settings.PhpVersion = BackendService.PhpVersions.FirstOrDefault();
+    }
+
+    async Task CreateAsync()
+    {
+        busy = true;
+        error = errorOutput = null;
+        errors = new Dictionary<string, string>();
+        try
+        {
+            var result = await BackendService.CreateAsync(draft);
+            if (result.Errors != null)
+            {
+                errors = result.Errors;
+                return;
+            }
+
+            var target = $"Backend {draft.Name.Trim()}{(result.Backend == null ? "" : $" ({result.Backend.Id})")}";
+            await Audit.RecordActionAsync("Created backend", target, result.Succeeded && result.Error == null ? null : result.Message, result.Succeeded);
+            if (result.Succeeded)
+                // A program that didn't start is still created; its page shows why
+                Navigation.NavigateTo($"/backends/{result.Backend!.Id}");
+            else
+                (error, errorOutput) = (result.Message, result.Output);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

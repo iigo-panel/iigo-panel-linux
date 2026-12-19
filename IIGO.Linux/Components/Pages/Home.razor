@@ -1,0 +1,109 @@
+@page "/"
+@using IIGO.Linux.Services
+@inject SystemInfo SystemInfo
+@attribute [Authorize]
+
+<PageTitle>Home</PageTitle>
+
+<PageHeader Title="Dashboard" Subtitle="Server overview. Reload the page to refresh it." />
+
+<div class="row g-3 mb-3">
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-memory" aria-hidden="true"></i> Memory in use</div>
+                @if (snapshot.Memory is { } memory)
+                {
+                    <div class="stat-value">@memory.UsedPercent.ToString("0.0")%</div>
+                    <div class="stat-meta">@Size(memory.Available) available of @Size(memory.Total)</div>
+                }
+                else
+                {
+                    <div class="stat-value">&ndash;</div>
+                    <div class="stat-meta">Can't read /proc/meminfo.</div>
+                }
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-cpu" aria-hidden="true"></i> Load average</div>
+                @if (snapshot.Load is { } load)
+                {
+                    <div class="stat-value">@load.OneMinute.ToString("0.00")</div>
+                    <div class="stat-meta">@load.FiveMinutes.ToString("0.00") over 5 minutes, @load.FifteenMinutes.ToString("0.00") over 15, on @snapshot.ProcessorCount CPUs</div>
+                }
+                else
+                {
+                    <div class="stat-value">&ndash;</div>
+                    <div class="stat-meta">Can't read /proc/loadavg.</div>
+                }
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-hdd" aria-hidden="true"></i> Disk in use (/)</div>
+                @if (snapshot.RootDisk is { } disk)
+                {
+                    <div class="stat-value">@disk.UsedPercent.ToString("0.0")%</div>
+                    <div class="stat-meta">@Size(disk.Free) free of @Size(disk.Total)</div>
+                }
+                else
+                {
+                    <div class="stat-value">&ndash;</div>
+                    <div class="stat-meta">Only shown on Linux.</div>
+                }
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-clock-history" aria-hidden="true"></i> Up time</div>
+                <div class="stat-value">@(snapshot.Uptime is { } uptime ? Duration(uptime) : "–")</div>
+                <div class="stat-meta">Since the server last started</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<SectionCard Title="Server">
+    <dl class="row mb-0">
+        <dt class="col-sm-3">Host name</dt>
+        <dd class="col-sm-9">@snapshot.HostName</dd>
+        <dt class="col-sm-3">Operating system</dt>
+        <dd class="col-sm-9">@snapshot.OperatingSystem</dd>
+        @if (snapshot.Kernel != null)
+        {
+            <dt class="col-sm-3">Kernel</dt>
+            <dd class="col-sm-9">@snapshot.Kernel</dd>
+        }
+        <dt class="col-sm-3">Panel</dt>
+        <dd class="col-sm-9">IIGO Panel for Linux</dd>
+    </dl>
+</SectionCard>
+
+@code {
+    SystemSnapshot snapshot = null!;
+
+    protected override void OnInitialized() => snapshot = SystemInfo.Read();
+
+    static string Size(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = bytes;
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+        return $"{value:0.##} {units[unit]}";
+    }
+
+    static string Duration(TimeSpan span) =>
+        span.TotalDays >= 1 ? $"{(int)span.TotalDays}d {span.Hours}h" : span.TotalHours >= 1 ? $"{span.Hours}h {span.Minutes}m" : $"{span.Minutes}m";
+}

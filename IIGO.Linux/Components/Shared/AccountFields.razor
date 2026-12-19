@@ -1,0 +1,25 @@
+@* The account a backend runs as *@
+@using IIGO.Linux.Backends
+
+<div class="col-md-6 col-lg-3">
+    <label for="user" class="form-label">Run as</label>
+    <input id="user" class="form-control font-monospace @(Errors.ContainsKey("User") ? "is-invalid" : "")" @bind="Backend.Settings.User" disabled="@ReadOnly" placeholder="www-data" />
+    <div class="form-text">An account on this server, like an app pool identity.</div>
+    <Error For="User" Errors="Errors" />
+</div>
+<div class="col-md-6 col-lg-3">
+    <label for="group" class="form-label">Group</label>
+    <input id="group" class="form-control font-monospace @(Errors.ContainsKey("Group") ? "is-invalid" : "")" @bind="Backend.Settings.Group" disabled="@ReadOnly" placeholder="(the account's own)" />
+    <Error For="Group" Errors="Errors" />
+</div>
+
+@code {
+    [Parameter, EditorRequired]
+    public ManagedBackend Backend { get; set; } = default!;
+
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string> Errors { get; set; } = new Dictionary<string, string>();
+}

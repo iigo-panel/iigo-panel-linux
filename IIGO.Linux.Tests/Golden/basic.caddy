@@ -1,0 +1,14 @@
+# Managed by IIGO Panel. Changes made here are overwritten; edit the site in the panel instead.
+# Site: Example (id 1)
+
+http://example.com {
+	log {
+		output file /var/log/caddy/iigo-1.access.log
+	}
+	route {
+		handle {
+			root * /var/www/example
+			file_server
+		}
+	}
+}

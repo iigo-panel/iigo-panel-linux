@@ -1,0 +1,38 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!--
+    IIGO Panel for Linux. The shared part of the panel (sign-in, users, settings, notifications, the layout and the
+    plugin API) comes from IIGO.Core in the iigo-panel repo; this adds what is specific to Linux servers.
+  -->
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>IIGO.Linux</AssemblyName>
+    <RootNamespace>IIGO.Linux</RootNamespace>
+    <Product>IIGO Panel</Product>
+    <AssemblyVersion>0.1.0.0</AssemblyVersion>
+    <Version>0.1.0</Version>
+    <UserSecretsId>iigo-panel-linux-5b1f8e0c-2f8e-4a51-9d3e-7c6a1e2b4f90</UserSecretsId>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Extensions.Hosting.Systemd" Version="[10.0.16, 10.999.0)" />
+    <!-- For creating migrations with dotnet ef (context SitesDbContext); not shipped -->
+    <PackageReference Include="Microsoft.EntityFrameworkCore.Design" Version="[10.0.16, 10.999.0)">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers</IncludeAssets>
+    </PackageReference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="$(IIGOPanelDir)IIGO.Core/IIGO.Core.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="IIGO.Linux.Tests" />
+  </ItemGroup>
+
+</Project>

@@ -1,0 +1,16 @@
+<Project>
+
+  <!--
+    Where the iigo-panel source is, for IIGO.Core: the iigo-panel submodule by default, or the sibling checkout
+    (..\iigo-panel) while the submodule isn't there. Point it at another checkout with -p:IIGOPanelDir=/src/iigo-panel/
+
+    Only this property goes here. The submodule's projects sit below this folder, so anything else set here would
+    apply to them too.
+  -->
+  <PropertyGroup>
+    <IIGOPanelDir Condition="'$(IIGOPanelDir)' == '' And Exists('$(MSBuildThisFileDirectory)iigo-panel/IIGO.Core/IIGO.Core.csproj')">$(MSBuildThisFileDirectory)iigo-panel/</IIGOPanelDir>
+    <IIGOPanelDir Condition="'$(IIGOPanelDir)' == ''">$(MSBuildThisFileDirectory)../iigo-panel/</IIGOPanelDir>
+    <IIGOPanelDir Condition="!HasTrailingSlash('$(IIGOPanelDir)')">$(IIGOPanelDir)/</IIGOPanelDir>
+  </PropertyGroup>
+
+</Project>

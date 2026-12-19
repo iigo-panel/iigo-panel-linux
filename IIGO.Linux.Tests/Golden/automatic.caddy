@@ -1,0 +1,27 @@
+# Managed by IIGO Panel. Changes made here are overwritten; edit the site in the panel instead.
+# Site: Blog (id 4)
+
+http://blog.example.org {
+	log {
+		output file /var/log/caddy/iigo-4.access.log
+	}
+	route {
+		handle {
+			root * /var/www/blog
+			file_server
+		}
+	}
+}
+
+https://blog.example.org {
+	log {
+		output file /var/log/caddy/iigo-4.access.log
+	}
+	route {
+		header Strict-Transport-Security "max-age=600"
+		handle {
+			root * /var/www/blog
+			file_server
+		}
+	}
+}

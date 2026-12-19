@@ -1,0 +1,42 @@
+# IIGO Panel for Linux. Installed as /etc/systemd/system/iigo-panel.service (the packages put it in
+# /usr/lib/systemd/system). Logs go to the journal: journalctl -u iigo-panel
+[Unit]
+Description=IIGO Panel
+Documentation=https://iigo.dev
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# The panel tells systemd when it's ready, so "systemctl start" returns once it answers
+Type=notify
+ExecStart=/opt/iigo-panel/IIGO.Linux
+WorkingDirectory=/opt/iigo-panel
+Environment=DOTNET_NOLOGO=1
+Environment=ASPNETCORE_ENVIRONMENT=Production
+
+# Runs as root, like the Windows edition runs as LocalSystem: it manages web server configuration, services and
+# the firewall. Files it creates are readable only by root, since the data folder holds the keys that protect
+# stored secrets and sign-in cookies.
+User=root
+UMask=0077
+StateDirectory=iigo-panel
+StateDirectoryMode=0700
+ConfigurationDirectory=iigo-panel
+ConfigurationDirectoryMode=0755
+
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Hardening that doesn't get in the way of its work
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

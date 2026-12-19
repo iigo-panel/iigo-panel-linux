@@ -1,0 +1,52 @@
+# Managed by IIGO Panel. Changes made here are overwritten; edit the site in the panel instead.
+# Site: Shop (id 2)
+
+http://shop.example.com, http://www.shop.example.com, http://:8080 {
+	log {
+		output file /var/log/caddy/iigo-2.access.log
+	}
+	redir https://{host}{uri} permanent
+}
+
+https://shop.example.com, https://www.shop.example.com {
+	tls /etc/letsencrypt/live/shop.example.com/fullchain.pem /etc/letsencrypt/live/shop.example.com/privkey.pem
+	log {
+		output file /var/log/caddy/iigo-2.access.log
+	}
+	@ip_blocked not remote_ip 203.0.113.7 10.0.0.0/8 2001:db8::/32
+	route {
+		abort @ip_blocked
+		header Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+		request_body {
+			max_size 50MB
+		}
+		redir /legacy/admin /legacy/admin/ permanent
+		handle /legacy/admin/* {
+			rewrite * /old{uri}
+			reverse_proxy http://127.0.0.1:5002 {
+				transport http {
+					read_timeout 120s
+					write_timeout 120s
+				}
+			}
+		}
+		redir /images /images/ permanent
+		handle_path /images/* {
+			root * /srv/shop/images
+			file_server
+		}
+		redir /api /api/ permanent
+		handle_path /api/* {
+			reverse_proxy http://127.0.0.1:5001 {
+				transport http {
+					read_timeout 120s
+					write_timeout 120s
+				}
+			}
+		}
+		handle {
+			root * /srv/shop/public
+			file_server
+		}
+	}
+}

@@ -1,0 +1,13 @@
+@* The problem with one field, from a site change that was refused *@
+@if (Errors.TryGetValue(For, out var message))
+{
+    <div class="invalid-feedback d-block">@message</div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public string For { get; set; } = "";
+
+    [Parameter, EditorRequired]
+    public IReadOnlyDictionary<string, string> Errors { get; set; } = new Dictionary<string, string>();
+}
