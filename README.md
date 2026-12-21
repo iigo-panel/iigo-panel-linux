@@ -50,7 +50,7 @@ To build the package, run this on Debian or Ubuntu (or in WSL) after publishing:
 bash packaging/build-deb.sh publish 0.1.0 amd64 dist
 ```
 
-[CI](.github/workflows/ci.yml) builds and tests every push. It also checks the files the panel writes with real nginx, Caddy, systemd and PHP-FPM on Ubuntu 22.04 and 24.04 and Debian 12 and 13, and installs, upgrades and purges the package on each. A `v*` tag publishes a release with the packages and `install.sh`.
+[CI](.github/workflows/ci.yml) builds and tests every push. It also checks the files the panel writes with real nginx, Caddy, systemd and PHP-FPM on Ubuntu 22.04, 24.04 and 26.04 and Debian 12 and 13, and installs, upgrades and purges the package on each. A `v*` tag publishes a release with the packages and `install.sh`.
 
 To run it on a development machine, use the `https` launch profile. It keeps the database in `bin/.../Data`.
 

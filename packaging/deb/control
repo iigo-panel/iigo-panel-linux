@@ -3,7 +3,7 @@ Version: @VERSION@
 Architecture: @ARCH@
 Maintainer: @MAINTAINER@
 Installed-Size: @SIZE@
-Depends: libc6 (>= 2.27), libgcc-s1 | libgcc1, libstdc++6, zlib1g, libicu76 | libicu74 | libicu72 | libicu70 | libicu67, libssl3t64 | libssl3 | libssl1.1, ca-certificates, systemd, init-system-helpers (>= 1.54)
+Depends: libc6 (>= 2.27), libgcc-s1 | libgcc1, libstdc++6, zlib1g, @ICU@, libssl3t64 | libssl3 | libssl1.1, ca-certificates, systemd, init-system-helpers (>= 1.54)
 Recommends: tzdata
 Suggests: nginx | caddy, certbot, ufw
 Section: admin

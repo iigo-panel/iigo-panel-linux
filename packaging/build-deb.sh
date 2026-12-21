@@ -50,7 +50,12 @@ install -m 0644 "$here/iigo-panel.service" "$root/usr/lib/systemd/system/iigo-pa
 install -m 0644 "$here/../LICENSE" "$root/usr/share/doc/iigo-panel/copyright"
 
 size=$(du -sk --exclude=DEBIAN "$root" | cut -f1)
-sed -e "s/@VERSION@/$version/" -e "s/@ARCH@/$arch/" -e "s/@SIZE@/$size/" -e "s|@MAINTAINER@|$maintainer|" \
+# .NET loads whichever ICU the system has, and each Debian and Ubuntu release names the package after its version
+# (libicu70 on Ubuntu 22.04, libicu78 on 26.04). Any of them will do. The list runs a few versions past the newest
+# release, since apt skips names it doesn't know; the install jobs in CI fail when a new release passes its end.
+icu=$(for v in $(seq 84 -1 67); do printf 'libicu%s | ' "$v"; done)
+icu=${icu% | }
+sed -e "s/@VERSION@/$version/" -e "s/@ARCH@/$arch/" -e "s/@SIZE@/$size/" -e "s|@MAINTAINER@|$maintainer|" -e "s/@ICU@/$icu/" \
     "$here/deb/control" > "$root/DEBIAN/control"
 for script in postinst prerm postrm; do
     install -m 0755 "$here/deb/$script" "$root/DEBIAN/$script"
