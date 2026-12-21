@@ -1,5 +1,6 @@
 using IIGO.Linux.Hosting;
 using IIGO.Linux.Services;
+using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
@@ -16,11 +17,15 @@ namespace IIGO.Linux.Config
             Usage:
               iigo-panel config show
               iigo-panel config https --cert <fullchain.pem> --key <privkey.pem> [--url https://*:8443] [--no-restart]
+              iigo-panel config https --self-signed [--name <host>] [--url https://*:8443] [--if-missing] [--no-restart]
               iigo-panel config https --remove [--no-restart]
               iigo-panel config restart
 
             https     Serve the panel over HTTPS with a PEM certificate and key, such as Let's Encrypt's
                       fullchain.pem and privkey.pem. The default address is https://*:8443.
+                      --self-signed makes a certificate for this server's name (or --name) in the
+                      certs folder beside the settings, for a first sign-in. Browsers warn about it:
+                      replace it with a real one. --if-missing changes nothing if HTTPS is already set.
             restart   Restart the iigo-panel service and check that the panel answers.
 
             Settings are kept in {0}. The previous copy is kept as appsettings.json.bak.
@@ -115,8 +120,8 @@ namespace IIGO.Linux.Config
 
             if (options.Remove)
             {
-                if (options.Certificate != null || options.Key != null || options.Url != null)
-                    throw new UsageException("--remove can't be used with --cert, --key or --url.");
+                if (options.Certificate != null || options.Key != null || options.Url != null || options.SelfSigned || options.Name != null || options.IfMissing)
+                    throw new UsageException("--remove can't be used with other options.");
                 if (!AppSettingsEditor.RemoveHttpsEndpoint(root))
                 {
                     output.WriteLine("No HTTPS endpoint is set, so nothing changed.");
@@ -128,15 +133,31 @@ namespace IIGO.Linux.Config
                 return options.NoRestart ? 0 : await RestartAsync();
             }
 
-            if (options.Certificate == null || options.Key == null)
-                throw new UsageException("https needs --cert and --key.");
+            if (options.SelfSigned && (options.Certificate != null || options.Key != null))
+                throw new UsageException("--self-signed can't be used with --cert or --key.");
+            if (!options.SelfSigned && (options.Certificate == null || options.Key == null))
+                throw new UsageException("https needs --cert and --key, or --self-signed.");
+            if (options.Name != null && !options.SelfSigned)
+                throw new UsageException("--name only goes with --self-signed.");
 
             var url = options.Url ?? DefaultUrl;
             if (!TryParseHttpsUrl(url, out _))
                 throw new UsageException($"'{url}' isn't an https address with a port, such as {DefaultUrl}.");
 
-            var certificatePath = Path.GetFullPath(options.Certificate);
-            var keyPath = Path.GetFullPath(options.Key);
+            if (options.IfMissing && AppSettingsEditor.GetHttpsEndpoint(root) is { } current)
+            {
+                output.WriteLine($"HTTPS is already set ({current.Url}), so nothing changed.");
+                return 0;
+            }
+
+            string certificatePath, keyPath;
+            if (options.SelfSigned)
+                (certificatePath, keyPath) = WriteSelfSigned(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(settingsFile))!, "certs"), options.Name ?? Dns.GetHostName());
+            else
+            {
+                certificatePath = Path.GetFullPath(options.Certificate!);
+                keyPath = Path.GetFullPath(options.Key!);
+            }
             using (var certificate = LoadCertificate(certificatePath, keyPath))
                 DescribeCertificate(certificate);
 
@@ -207,6 +228,52 @@ namespace IIGO.Linux.Config
                 output.WriteLine("  Warning: this certificate expires within 14 days.");
         }
 
+        /// <summary>
+        /// Writes a self-signed certificate for <paramref name="name"/> and localhost as self-signed.crt and
+        /// self-signed.key, the key readable only by its owner. A name that isn't a valid host name is refused, since it
+        /// goes into the certificate.
+        /// </summary>
+        internal static (string Certificate, string Key) WriteSelfSigned(string directory, string name)
+        {
+            if (Uri.CheckHostName(name) != UriHostNameType.Dns && !IPAddress.TryParse(name, out _))
+                throw new UsageException($"'{name}' isn't a host name or an IP address.");
+
+            using var key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+            var request = new CertificateRequest($"CN={name}", key, HashAlgorithmName.SHA256);
+            var names = new SubjectAlternativeNameBuilder();
+            if (IPAddress.TryParse(name, out var address))
+                names.AddIpAddress(address);
+            else
+                names.AddDnsName(name);
+            if (!string.Equals(name, "localhost", StringComparison.OrdinalIgnoreCase))
+                names.AddDnsName("localhost");
+            names.AddIpAddress(IPAddress.Loopback);
+            names.AddIpAddress(IPAddress.IPv6Loopback);
+            request.CertificateExtensions.Add(names.Build());
+            request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+            request.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+            request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension([new Oid("1.3.6.1.5.5.7.3.1")], false));
+            using var certificate = request.CreateSelfSigned(DateTimeOffset.UtcNow.AddMinutes(-5), DateTimeOffset.UtcNow.AddYears(2));
+
+            Directory.CreateDirectory(directory);
+            var certificatePath = Path.Combine(directory, "self-signed.crt");
+            var keyPath = Path.Combine(directory, "self-signed.key");
+            WriteFile(keyPath, key.ExportPkcs8PrivateKeyPem(), UnixFileMode.UserRead | UnixFileMode.UserWrite);
+            WriteFile(certificatePath, certificate.ExportCertificatePem(), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+            return (certificatePath, keyPath);
+        }
+
+        static void WriteFile(string path, string pem, UnixFileMode mode)
+        {
+            File.Delete(path);
+            var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write };
+            if (!OperatingSystem.IsWindows())
+                options.UnixCreateMode = mode;
+            using var writer = new StreamWriter(path, new System.Text.UTF8Encoding(false), options);
+            writer.Write(pem);
+            writer.Write('\n');
+        }
+
         /// <summary>Loads the pair the way Kestrel will, so a wrong path or a key that doesn't match fails here, not at startup</summary>
         static X509Certificate2 LoadCertificate(string certificatePath, string? keyPath)
         {
@@ -271,12 +338,13 @@ namespace IIGO.Linux.Config
         /// <summary>The command can't do what was asked, such as with a certificate that doesn't load</summary>
         internal sealed class ConfigException(string message) : Exception(message);
 
-        internal sealed record Options(string? Certificate, string? Key, string? Url, bool Remove, bool NoRestart)
+        internal sealed record Options(string? Certificate, string? Key, string? Url, bool Remove, bool NoRestart,
+            bool SelfSigned = false, string? Name = null, bool IfMissing = false)
         {
             public static Options Parse(IReadOnlyList<string> args)
             {
-                string? certificate = null, key = null, url = null;
-                bool remove = false, noRestart = false;
+                string? certificate = null, key = null, url = null, name = null;
+                bool remove = false, noRestart = false, selfSigned = false, ifMissing = false;
                 for (var i = 0; i < args.Count; i++)
                 {
                     string Value() => i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal)
@@ -290,10 +358,13 @@ namespace IIGO.Linux.Config
                         case "--url": url = Value(); break;
                         case "--remove": remove = true; break;
                         case "--no-restart": noRestart = true; break;
+                        case "--self-signed": selfSigned = true; break;
+                        case "--name": name = Value(); break;
+                        case "--if-missing": ifMissing = true; break;
                         default: throw new UsageException($"Unknown option {args[i]}.");
                     }
                 }
-                return new Options(certificate, key, url, remove, noRestart);
+                return new Options(certificate, key, url, remove, noRestart, selfSigned, name, ifMissing);
             }
         }
     }

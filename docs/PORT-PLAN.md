@@ -1,6 +1,6 @@
 # IIGO Panel for Linux: port plan
 
-Status: Phases 1 to 5 are built and not yet committed. Their status notes are under each phase below.
+Status: Phases 1 to 5 are built, and Phase 6 is built but its CI has not run yet. None of it is committed in this repo. Each phase has status notes below it.
 
 ## Goal
 
@@ -152,7 +152,7 @@ Each phase ends in a working build.
 **Phase 2. Linux host skeleton (this repo).** Submodule, `IIGO.Linux` project, systemd hosting, journald, key storage, PEM Kestrel config, the `config` command. Core pages run: sign-in, users, roles, settings, API keys, audit log, plugins. Load IIGO.Pro and test SSO on Linux. This phase proves the plugin goal early.
 
 > Status (2026-12-18, not committed): done except the submodule and the SSO round trip. Tested on Ubuntu 24.04 (WSL) as a systemd user service: notify start-up, journald, owner-only data folder, keys that survive a restart, PEM HTTPS through `iigo-panel config`, and every core page. The Pro build made against IIGO.Core loads unchanged and its pages work.
-> - The submodule waits for the `iigo-core` branch to be committed. Until then the build uses `../iigo-panel` (see `Directory.Build.props`).
+> - The `iigo-core` branch is merged upstream (iigo-panel PR 436), and the `iigo-panel` submodule points at it. The build uses the submodule, or `../iigo-panel` when the submodule is missing (see `Directory.Build.props`).
 > - SSO is untested: the dev license lacks the Pro entitlement.
 > - Pro needs two Linux fixes: a server ID without the registry (`/etc/machine-id`), and a license path outside the program folder. IIGO.Core should give plugins the data folder for the second.
 > - IIGO.Core changes made for this phase: empty sidebar sections are hidden; `Constants.IIGOVersion` is the IIGO.Core version (for plugin checks) and the footer shows the new `Constants.EditionVersion`.
@@ -208,9 +208,37 @@ Each phase ends in a working build.
 
 **Phase 6. Packaging and CI.** `.deb`, install script, GitHub Actions on `ubuntu-latest`, an integration job in containers with nginx and Caddy.
 
+> Status (2026-12-21, not committed): built, and every CI job's script passes locally in Docker and WSL. The workflow itself has not run on GitHub yet.
+> - `packaging/build-deb.sh` builds `iigo-panel_<version>_<arch>.deb` (amd64, arm64) from a self-contained publish: the program in `/opt/iigo-panel`, the launcher in `/usr/bin`, the unit in `/usr/lib/systemd/system`. Dependencies are the libraries .NET needs (ICU, OpenSSL, zlib), systemd and init-system-helpers. tzdata is recommended. nginx or Caddy, certbot and ufw are only suggested, because apt installs recommended packages: a Caddy server would otherwise get nginx, holding port 80.
+> - The maintainer scripts handle the service as debhelper's do, through `deb-systemd-helper` and `deb-systemd-invoke`. They honour `policy-rc.d`, so building an image doesn't start the panel, and they remember whether the admin disabled it. A first install enables and starts it; an upgrade restarts it only if it runs; remove masks it until it's installed again. Remove keeps the settings and database. Purge deletes them, but keeps `/etc/iigo-panel` when backends or tasks still have environment files there. Neither touches sites, units, firewall rules or certificates the panel set up.
+> - `iigo-panel config https --self-signed [--name host] [--if-missing]` writes a P-256 certificate to `/etc/iigo-panel/certs`, with the key readable only by root. Without HTTPS, the panel listens only on `localhost:5000`.
+> - `packaging/install.sh` (published with each release) checks for Debian or Ubuntu, downloads the release's package for the machine's architecture, and installs it with apt. On a first install it adds the self-signed certificate and, if ufw is on, a rule for port 8443. Options: `--web-server nginx|caddy`, `--version`, `--file`, `--no-https`, `--no-firewall`.
+> - `.github/workflows/ci.yml` runs these jobs:
+>   - `test`: build and tests.
+>   - `configs`: the goldens checked by `packaging/ci/validate-golden.sh` with nginx, Caddy, `systemd-analyze` and PHP-FPM on Ubuntu 22.04 and 24.04 and Debian 12 and 13. Ubuntu 24.04 gets Caddy from Caddy's own repository; Debian 13's nginx 1.26 checks the `http2 on` form.
+>   - `package`: the .deb for both architectures. Tags give the version; other builds are `<csproj version>~ci.<run>`.
+>   - `install`: `packaging/ci/install-test.sh` in the four containers, without systemd.
+>   - `install-systemd`: the same test on the runner, with systemd.
+>   - `release`: on a `v*` tag, a GitHub release with the packages and `install.sh`.
+> - Tested:
+>   - 314 tests pass on Windows, and on Linux as an ordinary user.
+>   - The package builds in WSL. Its contents, modes and fields are right.
+>   - The golden checks pass in the Ubuntu 22.04 distro (nginx 1.18, Caddy 2.11.9, systemd 249, PHP 8.1), and they fail as they should on broken files.
+>   - The `configs` job's checks pass in Docker on all four images: nginx 1.18, 1.22, 1.24 and 1.26 (which accepts the `http2 on` form), Caddy 2.6.2 and 2.11.9, systemd 249, 252, 255 and 257, and PHP 8.1 to 8.4.
+>   - `install-test.sh` passes in Docker on all four images without systemd.
+>   - In an Ubuntu 24.04 container running systemd: `install.sh --file ... --web-server nginx` installed nginx and certbot, set up the self-signed certificate, and the panel answered. The service handling was right with `policy-rc.d` blocking starts, and for upgrades while running, stopped and disabled, for remove then reinstall, and for purge.
+>   - `install-test.sh` also passed earlier, with the first version of the scripts, in the Ubuntu 22.04 WSL distro with systemd.
+> - Not tested:
+>   - The workflow itself, which runs on the first push.
+>   - The arm64 package on arm64.
+>   - `install.sh` downloading a real release, which needs the repository to be public and to have a release. (`--file` skips only the download.)
+> - Open: the Maintainer field defaults to `security@iigo.dev`, the only address in the repo; set `MAINTAINER` or change the default. The default admin password is the documented one, so a new install is open to whoever signs in first; see Risks.
+
 **Phase 7. RHEL family.** dnf, firewalld, the `conf.d` nginx layout, SELinux contexts for written files (`restorecon`), `.rpm`.
 
 ## Risks and open questions
+
+- **First sign-in.** A new install creates `admin` with the documented default password and asks for a new one at the first sign-in. Once HTTPS is on, whoever reaches the port first can take the panel. The install script says to sign in at once. Better: generate a random first password and print it (`iigo-panel config` could set it), or keep the panel on localhost until the admin has a password. This needs a change in IIGO.Core, and the Windows edition would benefit too.
 
 - **Root.** Running as root matches LocalSystem, but the panel is internet-facing. Later option: a small privileged helper over a Unix socket, with the web app running unprivileged. Not in the first release.
 - **Pro's IdentityModel pinning.** Pro pins its OpenID Connect package to the panel's ASP.NET Core version. Both editions must ship the same ASP.NET Core and IdentityModel versions, or one Pro build won't fit both. Keep the versions in one shared `Directory.Packages.props` in `iigo-panel`.

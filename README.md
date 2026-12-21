@@ -2,7 +2,31 @@
 
 A web control panel for Linux servers. It is the Linux edition of IIGO Panel and runs on the same core, so sign-in, users, roles, settings, notifications, the audit log and plugins work the same on both editions.
 
-Status: early. The shared pages, a server dashboard and websites on nginx or Caddy work. Site backends, certificates, services, the firewall and updates come next. See [docs/PORT-PLAN.md](docs/PORT-PLAN.md).
+Status: early. Websites on nginx or Caddy, site backends, certificates, services, scheduled tasks, the firewall and package updates work on Debian and Ubuntu. RHEL and its family come next. See [docs/PORT-PLAN.md](docs/PORT-PLAN.md).
+
+## Installing
+
+On Debian 12 or later, or Ubuntu 22.04 or later, on amd64 or arm64:
+
+```
+curl -fsSL https://github.com/iigo-panel/iigo-panel-linux/releases/latest/download/install.sh | sudo bash
+```
+
+This installs the latest release with its dependencies. On a first install it also gives the panel a self-signed certificate and opens port 8443 if ufw is on. Then open `https://<server>:8443` and sign in as `admin` with the default password `IIGOAdmin#10`. The panel asks for a new password at once. Do this straight away: until then, anyone who can reach the port can sign in.
+
+Options go after `bash -s --`, as in `... | sudo bash -s -- --web-server nginx`:
+
+| Option | What it does |
+| --- | --- |
+| `--web-server nginx` or `caddy` | Also installs a web server (with certbot for nginx). |
+| `--version 0.2.0` | Installs that release instead of the latest. |
+| `--file iigo-panel_0.2.0_amd64.deb` | Installs a package you downloaded. |
+| `--no-https` | Leaves HTTPS for you to set up. |
+| `--no-firewall` | Doesn't add the ufw rule. |
+
+Running it again upgrades the panel and keeps its settings and database. You can also install the package yourself with `sudo apt install ./iigo-panel_<version>_<arch>.deb`. Then set up HTTPS as below.
+
+To uninstall, `sudo apt remove iigo-panel` removes the program and keeps the settings and database. `sudo apt purge iigo-panel` deletes those too. Neither touches what the panel set up: sites, backends, tasks, firewall rules and certificates keep working.
 
 ## Building
 
@@ -17,6 +41,14 @@ dotnet build IIGO.Linux.slnx
 dotnet test --project IIGO.Linux.Tests
 dotnet publish IIGO.Linux -c Release -r linux-x64 --self-contained -o publish
 ```
+
+To build the package, run this on Debian or Ubuntu (or in WSL) after publishing:
+
+```
+bash packaging/build-deb.sh publish 0.1.0 amd64 dist
+```
+
+[CI](.github/workflows/ci.yml) builds and tests every push. It also checks the files the panel writes with real nginx, Caddy, systemd and PHP-FPM on Ubuntu 22.04 and 24.04 and Debian 12 and 13, and installs, upgrades and purges the package on each. A `v*` tag publishes a release with the packages and `install.sh`.
 
 To run it on a development machine, use the `https` launch profile. It keeps the database in `bin/.../Data`.
 
@@ -44,6 +76,8 @@ sudo iigo-panel config https --cert /etc/letsencrypt/live/panel.example.com/full
 ```
 
 This checks that the certificate and key match, saves them to `/etc/iigo-panel/appsettings.json`, restarts the service and checks that the panel answers. The default address is `https://*:8443`; change it with `--url`. `sudo iigo-panel config show` shows the current settings.
+
+Without a certificate yet, `sudo iigo-panel config https --self-signed` makes one for this server's name (or `--name`) in `/etc/iigo-panel/certs`. Browsers warn about it, so replace it with a real one once you have it.
 
 The panel reads the certificate when it starts. After a renewal, restart it with `sudo iigo-panel config restart`, for example from a certbot deploy hook.
 

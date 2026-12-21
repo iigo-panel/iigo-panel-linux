@@ -104,6 +104,46 @@ namespace IIGO.Linux.Tests
         }
 
         [Fact]
+        public async Task Https_SelfSigned_WritesAPairKestrelCanLoad()
+        {
+            var exit = await Command().RunAsync(["https", "--self-signed", "--name", "panel.example.com", "--no-restart"]);
+
+            Assert.Equal(0, exit);
+            var endpoint = AppSettingsEditor.GetHttpsEndpoint(AppSettingsEditor.Load(SettingsFile))!;
+            Assert.Equal(Path.Combine(folder.Path, "etc", "certs", "self-signed.crt"), endpoint.CertificatePath);
+            using var certificate = System.Security.Cryptography.X509Certificates.X509Certificate2.CreateFromPemFile(endpoint.CertificatePath!, endpoint.KeyPath);
+            Assert.True(certificate.HasPrivateKey);
+            Assert.Equal("panel.example.com", certificate.GetNameInfo(System.Security.Cryptography.X509Certificates.X509NameType.DnsName, false));
+            Assert.Equal(["panel.example.com", "localhost"], certificate.Extensions.OfType<System.Security.Cryptography.X509Certificates.X509SubjectAlternativeNameExtension>().Single().EnumerateDnsNames());
+            if (!OperatingSystem.IsWindows())
+                Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(endpoint.KeyPath!));
+        }
+
+        [Fact]
+        public async Task Https_IfMissing_KeepsAnEndpointThatIsSet()
+        {
+            var (certificate, key) = TestCertificates.WritePem(folder.Path);
+            Assert.Equal(0, await Command().RunAsync(["https", "--cert", certificate, "--key", key, "--no-restart"]));
+
+            Assert.Equal(0, await Command().RunAsync(["https", "--self-signed", "--if-missing"]));
+
+            Assert.Equal(certificate, AppSettingsEditor.GetHttpsEndpoint(AppSettingsEditor.Load(SettingsFile))!.CertificatePath);
+            Assert.False(Directory.Exists(Path.Combine(folder.Path, "etc", "certs")));
+            Assert.Contains("already set", output.ToString());
+            Assert.Empty(commands.Commands);
+        }
+
+        [Theory]
+        [InlineData("--self-signed", "--cert", "a.pem")]
+        [InlineData("--name", "panel.example.com")]
+        [InlineData("--self-signed", "--name", "bad name;")]
+        public async Task Https_SelfSigned_RefusesBadOptions(params string[] options)
+        {
+            Assert.Equal(2, await Command().RunAsync(["https", .. options]));
+            Assert.False(File.Exists(SettingsFile));
+        }
+
+        [Fact]
         public async Task Restart_ReportsThePanelNotAnsweringWithItsLog()
         {
             var (certificate, key) = TestCertificates.WritePem(folder.Path);

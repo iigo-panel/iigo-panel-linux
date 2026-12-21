@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs before the files are removed. An upgrade keeps the panel running; postinst restarts it on the new version.
+set -e
+
+if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop iigo-panel.service >/dev/null || true
+fi
+
+exit 0

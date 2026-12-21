@@ -1,0 +1,36 @@
+#!/bin/sh
+# Runs after the files are removed.
+#
+# Remove keeps the database and settings, so installing again picks up where it left off. Purge deletes them too.
+# Neither touches what the panel set up on the server: sites in nginx or Caddy, backends and tasks in systemd,
+# firewall rules and certificates keep working. Their environment files in /etc/iigo-panel/backends stay as well,
+# since running backends read them.
+set -e
+
+case "$1" in
+    remove)
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
+        # As debhelper does: masked while removed, so a leftover enable link can't start a unit that's gone
+        if [ -x /usr/bin/deb-systemd-helper ]; then
+            deb-systemd-helper mask iigo-panel.service >/dev/null || true
+        fi
+        ;;
+    purge)
+        if [ -x /usr/bin/deb-systemd-helper ]; then
+            deb-systemd-helper purge iigo-panel.service >/dev/null || true
+            deb-systemd-helper unmask iigo-panel.service >/dev/null || true
+        fi
+        rm -rf /var/lib/iigo-panel /etc/iigo-panel/certs
+        rm -f /etc/iigo-panel/appsettings.json /etc/iigo-panel/appsettings.json.bak
+        if [ -d /etc/iigo-panel ]; then
+            rmdir --ignore-fail-on-non-empty /etc/iigo-panel
+        fi
+        if [ -d /etc/iigo-panel ]; then
+            echo "Kept /etc/iigo-panel: it holds environment files for backends and tasks the panel set up."
+        fi
+        ;;
+esac
+
+exit 0

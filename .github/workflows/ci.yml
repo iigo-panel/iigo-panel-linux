@@ -1,0 +1,156 @@
+# Builds and tests the Linux edition, packages it for amd64 and arm64, checks the generated configs with real
+# nginx, Caddy, systemd and PHP-FPM, and installs the package on Debian and Ubuntu. A v* tag also publishes a release
+# with the packages and install.sh.
+name: CI
+
+on:
+  push:
+    branches: [master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet build IIGO.Linux.slnx -c Release
+      - run: dotnet test --project IIGO.Linux.Tests -c Release --no-build
+
+  # The files the panel writes, checked by the versions of each tool that ship with these releases
+  configs:
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: ubuntu:22.04
+            caddy: none        # not packaged for 22.04
+          - image: ubuntu:24.04
+            caddy: official    # Caddy's own repository: the newest release
+          - image: debian:12
+            caddy: distro
+          - image: debian:13   # nginx 1.26: the "http2 on" form
+            caddy: distro
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install nginx, PHP-FPM and systemd
+        run: |
+          apt-get update -q
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q nginx php-fpm systemd openssl curl gpg ca-certificates
+      - name: Install Caddy (${{ matrix.caddy }})
+        if: matrix.caddy != 'none'
+        run: |
+          if [ "${{ matrix.caddy }}" = official ]; then
+            curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+            curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt > /etc/apt/sources.list.d/caddy-stable.list
+            apt-get update -q
+          fi
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -q caddy
+      - name: Check the golden files
+        run: |
+          REQUIRE="nginx systemd-analyze"
+          if [ "${{ matrix.caddy }}" != none ]; then REQUIRE="$REQUIRE caddy"; fi
+          REQUIRE="$REQUIRE" bash packaging/ci/validate-golden.sh
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            rid: linux-x64
+          - arch: arm64
+            rid: linux-arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: '10.0.x'
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            version=${GITHUB_REF_NAME#v}
+            echo "msbuild=-p:Version=$version" >> "$GITHUB_OUTPUT"
+          else
+            base=$(sed -n 's#.*<Version>\(.*\)</Version>.*#\1#p' IIGO.Linux/IIGO.Linux.csproj)
+            version="$base~ci.$GITHUB_RUN_NUMBER"
+          fi
+          # Debian sorts ~ before the release, so 0.2.0~beta1 comes before 0.2.0, as 0.2.0-beta1 does for .NET
+          echo "deb=${version//-/\~}" >> "$GITHUB_OUTPUT"
+      - run: dotnet publish IIGO.Linux -c Release -r ${{ matrix.rid }} --self-contained -o publish ${{ steps.version.outputs.msbuild }}
+      - run: bash packaging/build-deb.sh publish "${{ steps.version.outputs.deb }}" ${{ matrix.arch }} dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: deb-${{ matrix.arch }}
+          path: dist/*.deb
+          if-no-files-found: error
+
+  # Without systemd: the package's scripts must cope, and the panel starts by hand
+  install:
+    needs: package
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [ubuntu:22.04, ubuntu:24.04, debian:12, debian:13]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: deb-amd64
+          path: dist
+      - run: bash packaging/ci/install-test.sh dist/*.deb
+
+  # On the runner itself, which runs systemd: the service, its restart and its removal
+  install-systemd:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: deb-amd64
+          path: dist
+      - run: sudo bash packaging/ci/install-test.sh dist/*.deb
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [configs, install, install-systemd]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: deb-*
+          merge-multiple: true
+          path: dist
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" dist/*.deb packaging/install.sh \
+            --title "IIGO Panel for Linux ${GITHUB_REF_NAME#v}" --generate-notes "${flags[@]}"

@@ -1,0 +1,16 @@
+Package: iigo-panel
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: @MAINTAINER@
+Installed-Size: @SIZE@
+Depends: libc6 (>= 2.27), libgcc-s1 | libgcc1, libstdc++6, zlib1g, libicu76 | libicu74 | libicu72 | libicu70 | libicu67, libssl3t64 | libssl3 | libssl1.1, ca-certificates, systemd, init-system-helpers (>= 1.54)
+Recommends: tzdata
+Suggests: nginx | caddy, certbot, ufw
+Section: admin
+Priority: optional
+Homepage: https://iigo.dev
+Description: web control panel for Linux servers
+ IIGO Panel manages websites on nginx or Caddy, the programs and PHP-FPM
+ pools behind them, certificates, services, scheduled tasks, the firewall
+ and package updates. It is the Linux edition of IIGO Panel and shares its
+ users, roles, settings, audit log and plugins.
