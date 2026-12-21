@@ -1,0 +1,91 @@
+@page "/processes"
+@inject ProcStats Proc
+@attribute [Authorize(Policy = Feature.ViewSystemStatus)]
+@rendermode InteractiveServer
+
+<PageTitle>Processes</PageTitle>
+
+<PageHeader Title="Processes" Subtitle="Sorted by CPU, then memory. CPU is sampled over one second; 100% is one whole core.">
+    <Actions>
+        <button @onclick="SampleAsync" disabled="@(processes == null)" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+    </Actions>
+</PageHeader>
+
+@if (processes == null)
+{
+    <LoadingState Text="Sampling CPU usage..." />
+}
+else
+{
+    <SectionCard Flush="true">
+        <div class="d-flex flex-wrap align-items-center gap-2 p-3 border-bottom">
+            <div class="input-group mw-input">
+                <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+                <input type="search" class="form-control" placeholder="Filter processes" aria-label="Filter processes"
+                       @bind="filter" @bind:event="oninput" />
+            </div>
+            <span class="text-body-secondary small">@Filtered.Count() of @processes.Count processes</span>
+        </div>
+        <div class="table-scroll">
+            <table class="table table-hover align-middle iigo-table">
+                <thead>
+                    <tr>
+                        <th class="text-end tabular-nums">PID</th>
+                        <th>Name</th>
+                        <th>User</th>
+                        <th class="text-end tabular-nums">Memory</th>
+                        <th class="text-end tabular-nums">CPU %</th>
+                        <th>Command line</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var process in Filtered)
+                    {
+                        <tr>
+                            <td class="text-end tabular-nums">@process.Pid</td>
+                            <td>@process.Name</td>
+                            <td>@process.User</td>
+                            <td class="text-end tabular-nums">@((process.MemoryBytes / 1024).ToString("N0")) KB</td>
+                            <td class="text-end tabular-nums">@(process.Cpu is { } cpu ? $"{cpu:F1} %" : "—")</td>
+                            <td><div class="cell-truncate cell-truncate-lg font-monospace small" title="@process.CommandLine">@process.CommandLine</div></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </SectionCard>
+}
+
+@code {
+    static readonly TimeSpan SampleTime = TimeSpan.FromSeconds(1);
+    List<ProcessInfo>? processes;
+    string filter = "";
+
+    // Every word typed has to match the PID, name, user or command line
+    IEnumerable<ProcessInfo> Filtered
+    {
+        get
+        {
+            var terms = filter.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return processes!.Where(x => terms.All($"{x.Pid} {x.Name} {x.User} {x.CommandLine}".ToLowerInvariant().Contains));
+        }
+    }
+
+    // Sampled after the interactive render, so prerendering isn't held up for a second
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+            await SampleAsync();
+    }
+
+    async Task SampleAsync()
+    {
+        processes = null;
+        var started = DateTime.UtcNow;
+        var before = await Task.Run(Proc.ReadProcessStats);
+        await Task.Delay(SampleTime);
+        var list = await Task.Run(() => Proc.ListProcesses(before, DateTime.UtcNow - started));
+        processes = [.. list.OrderByDescending(x => x.Cpu ?? 0).ThenByDescending(x => x.MemoryBytes)];
+        StateHasChanged();
+    }
+}

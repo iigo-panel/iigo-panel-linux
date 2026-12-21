@@ -1,0 +1,87 @@
+@page "/tasks/new"
+@using IIGO.Linux.Tasks
+@inject TaskService TaskService
+@inject NavigationManager Navigation
+@inject AuditLogService Audit
+@attribute [Authorize(Policy = Feature.EditScheduledTasks)]
+@rendermode InteractiveServer
+
+<PageTitle>Add Task</PageTitle>
+
+<PageHeader Title="Add Task" Subtitle="A command the server runs on a schedule, as a systemd timer." ParentText="Scheduled Tasks" ParentHref="/tasks" />
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (TaskService.Problem is string problem)
+{
+    <SectionCard>
+        <EmptyState Icon="bi-calendar-x" Title="Tasks can't be scheduled here" Message="@problem" />
+    </SectionCard>
+}
+else
+{
+    <SectionCard>
+        <form @onsubmit="CreateAsync" @onsubmit:preventDefault="true">
+            <TaskFields Model="draft" IsNew="true" Errors="errors" Preview="preview" OnScheduleChanged="PreviewAsync" />
+
+            <div class="form-check mt-3">
+                <input class="form-check-input" type="checkbox" id="enabled" @bind="draft.Enabled" />
+                <label class="form-check-label" for="enabled">Turn the schedule on</label>
+            </div>
+
+            <div class="mt-3">
+                <button type="submit" class="btn btn-primary" disabled="@busy">
+                    @if (busy)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                    }
+                    Add Task
+                </button>
+                <a href="/tasks" class="btn btn-outline-secondary ms-1">Cancel</a>
+            </div>
+        </form>
+    </SectionCard>
+}
+
+@code {
+    ManagedTask draft = new();
+    IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
+    SchedulePreview? preview;
+    string? error, errorOutput;
+    bool busy;
+
+    protected override Task OnInitializedAsync() => PreviewAsync();
+
+    async Task PreviewAsync()
+    {
+        if (TaskService.Problem == null)
+            preview = await TaskService.PreviewAsync(draft.Settings);
+    }
+
+    async Task CreateAsync()
+    {
+        busy = true;
+        error = errorOutput = null;
+        errors = new Dictionary<string, string>();
+        try
+        {
+            var result = await TaskService.CreateAsync(draft);
+            if (result.Errors != null)
+            {
+                errors = result.Errors;
+                return;
+            }
+
+            var target = $"Task {draft.Name.Trim()}{(result.Task == null ? "" : $" ({result.Task.Id})")}";
+            await Audit.RecordActionAsync("Created scheduled task", target, result.Succeeded ? $"{TaskSchedule.Describe(draft.Settings)}: {draft.Settings.Command}" : result.Message, result.Succeeded);
+            if (result.Succeeded)
+                Navigation.NavigateTo($"/tasks/{result.Task!.Id}");
+            else
+                (error, errorOutput) = (result.Message, result.Output);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+}

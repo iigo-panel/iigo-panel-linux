@@ -48,6 +48,7 @@ namespace IIGO.Linux.Backends
     {
         static readonly SemaphoreSlim Gate = new(1, 1);
         static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(60);
+        readonly UnitFiles unitFiles = new(commands, logger);
 
         /// <summary>How long a started program has to stay up before it counts as started</summary>
         internal TimeSpan StartCheckDelay { get; set; } = TimeSpan.FromSeconds(2);
@@ -283,10 +284,7 @@ namespace IIGO.Linux.Backends
                 return new BackendStatus("Unknown", "systemd isn't running.");
 
             const string properties = "--property=LoadState,ActiveState,SubState,MainPID,NRestarts,MemoryCurrent,ActiveEnterTimestamp";
-            var result = await Systemctl(["show", backend.UnitName, properties, "--timestamp=unix"], cancellationToken);
-            // Before systemd 248 there's no --timestamp; the time is then left out
-            if (!result.Succeeded)
-                result = await Systemctl(["show", backend.UnitName, properties], cancellationToken);
+            var result = await Server.SystemdServices.ShowWithTimesAsync(arguments => Systemctl(arguments, cancellationToken), [backend.UnitName, properties]);
             if (!result.Succeeded)
                 return new BackendStatus("Unknown", FileWebServer.CommandOutput(result));
             return ParseSystemdShow(result.Output, backend.Enabled);
@@ -305,9 +303,7 @@ namespace IIGO.Linux.Backends
             int? pid = int.TryParse(Value("MainPID"), out var p) && p > 0 ? p : null;
             var restarts = int.TryParse(Value("NRestarts"), out var r) ? r : 0;
             long? memory = long.TryParse(Value("MemoryCurrent"), out var m) && m < long.MaxValue / 2 ? m : null;
-            DateTime? since = Value("ActiveEnterTimestamp") is ['@', .. var unix] && long.TryParse(unix, NumberStyles.None, CultureInfo.InvariantCulture, out var seconds) && seconds > 0
-                ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
-                : null;
+            var since = Server.SystemdServices.ParseUnixTimestamp(Value("ActiveEnterTimestamp"));
 
             if (Value("LoadState") == "not-found")
                 return new BackendStatus(enabled ? "Failed" : "Stopped", "systemd doesn't know the unit. Save the backend to write it again.");
@@ -515,58 +511,10 @@ namespace IIGO.Linux.Backends
             }
         }
 
-        /// <summary>
-        /// Writes the files, then runs the check. If the check fails, puts the files back and throws. Returns whether
-        /// anything changed.
-        /// </summary>
-        async Task<bool> WriteFilesAsync(IReadOnlyList<(string Path, string? Content, bool Private)> files, Func<Task<string?>>? check, string refusal, CancellationToken cancellationToken)
-        {
-            var before = files.Select(x => (x.Path, Content: File.Exists(x.Path) ? File.ReadAllText(x.Path) : null, x.Private)).ToList();
-            if (files.Zip(before).All(x => x.First.Content == x.Second.Content))
-                return false;
+        Task<bool> WriteFilesAsync(IReadOnlyList<(string Path, string? Content, bool Private)> files, Func<Task<string?>>? check, string refusal, CancellationToken cancellationToken) =>
+            unitFiles.WriteAsync(files, check, refusal, cancellationToken);
 
-            try
-            {
-                foreach (var file in files)
-                    ConfigFiles.Write(file.Path, file.Content, file.Private);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Restore(before);
-                throw new BackendException($"Could not write the backend's files: {ex.Message}");
-            }
-
-            if (check != null && await check() is string error)
-            {
-                Restore(before);
-                if (files.Any(x => x.Path.EndsWith(".service", StringComparison.Ordinal)))
-                    await DaemonReloadAsync(CancellationToken.None);
-                throw new BackendException(refusal, error);
-            }
-            return true;
-        }
-
-        void Restore(IEnumerable<(string Path, string? Content, bool Private)> files)
-        {
-            foreach (var file in files)
-            {
-                try
-                {
-                    ConfigFiles.Write(file.Path, file.Content, file.Private);
-                }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                {
-                    logger.LogError(ex, "Could not put back {Path}", file.Path);
-                }
-            }
-        }
-
-        async Task DaemonReloadAsync(CancellationToken cancellationToken)
-        {
-            var result = await Systemctl(["daemon-reload"], cancellationToken);
-            if (!result.Succeeded)
-                throw new BackendException("systemd didn't reload its units.", FileWebServer.CommandOutput(result));
-        }
+        Task DaemonReloadAsync(CancellationToken cancellationToken) => unitFiles.DaemonReloadAsync(cancellationToken);
 
         /// <summary>Reloads PHP-FPM, or starts it if it isn't running. Returns the error, or null.</summary>
         async Task<string?> ReloadPhpAsync(string version, CancellationToken cancellationToken)

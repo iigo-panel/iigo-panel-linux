@@ -51,7 +51,7 @@ namespace IIGO.Linux.Tests
 
             monitor = ActivatorUtilities.CreateInstance<BackendMonitorService>(services);
             services.GetRequiredService<BackendService>().StartCheckDelay = TimeSpan.Zero;
-            commands.Respond = command => command.StartsWith("systemctl show iigo-backend-", StringComparison.Ordinal)
+            commands.Respond = command => command.StartsWith("systemctl show --timestamp=unix iigo-backend-", StringComparison.Ordinal)
                 ? new CommandResult(0, programState, "")
                 : new CommandResult(0, "", "");
         }

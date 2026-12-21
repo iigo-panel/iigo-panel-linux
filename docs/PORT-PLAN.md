@@ -1,6 +1,6 @@
 # IIGO Panel for Linux: port plan
 
-Status: Phases 1 to 4 are built and not yet committed. Their status notes are under each phase below.
+Status: Phases 1 to 5 are built and not yet committed. Their status notes are under each phase below.
 
 ## Goal
 
@@ -188,6 +188,23 @@ Each phase ends in a working build.
 > - Not tested: issuing and renewing from Let's Encrypt (needs a public name), the `backends` API over HTTP, and the SSO round trip.
 
 **Phase 5. System pages.** Services, timers, firewall (ufw), updates (apt), status, processes, reboot.
+
+> Status (2026-12-21, not committed): built, and tested live in WSL (Ubuntu 22.04, systemd 249, ufw inactive). Turning the firewall on, installing updates and rebooting were not run.
+> - Pages under System: Status, Processes, Services, Scheduled Tasks, Firewall and Check updates (admins only). The APIs keep the Windows routes: `api/services`, `api/tasks`, `api/firewall/rules` and `api/updates`.
+> - **Status and Processes** read `/proc` and `statvfs`. A disk mounted in several places (bind mounts) is listed once.
+> - **Services** list systemd services with state, start mode, account, memory and log. Start and restart are refused for the panel itself and for units the panel manages as backends or tasks.
+> - **Scheduled tasks** live in the `LinuxTask` table and are written as `iigo-task-<name>.service` (oneshot) and `.timer`. Schedules: every few minutes, hourly, daily, weekly, monthly (including the last day) and a custom `OnCalendar`. The form shows the next five runs from `systemd-analyze calendar`. Each save is checked with `systemd-analyze verify`, and the old files return if it fails. Environment variables go in a root-only file, as for backends. Other timers and cron entries (`/etc/crontab`, `/etc/cron.d`, user crontabs, the `cron.daily`-style folders) are listed read-only.
+> - **Firewall** drives ufw. Rules are added, changed and deleted with their comment as the name. Turning ufw on is refused until a rule lets in SSH (ports from `sshd_config`) and the panel's own ports. The page offers to add those rules.
+> - **Updates** run `apt-get update` and `apt list --upgradable`, and mark `-security` packages. A background check runs hourly and checks again when the lists are 7 days old. Installs upgrade only listed packages, with `--only-upgrade --no-remove` and the old config files kept. With systemd, the install runs as its own unit (`iigo-apt-upgrade.service`), so a panel restart during an upgrade doesn't kill it, and the page follows its output. The page shows `unattended-upgrades` status and `/var/run/reboot-required`, with a Restart server button (`systemctl reboot`, audited first).
+> - Tested: 309 tests pass on Windows (3 are Linux-only) and on Linux. The task unit goldens pass `systemd-analyze verify` on 249.
+> - Tested live: Status and Processes; Services list, details and a restart of `cron`; firewall access rules, then add, edit and delete of a rule while ufw was off; a task created as `www-data`, run, edited to fail (exit code shown), turned off and deleted; other timers and cron lists; the update list and a recheck; a backend's start time on 249.
+> - Found and fixed in testing:
+>   - systemd 249 rejects `systemctl show --timestamp=unix`. Services, tasks and backends now fall back to `--timestamp=utc`, then to no flag.
+>   - One disk showed three times through bind mounts.
+>   - ufw prints rules in a short form, so saving an unchanged rule deleted and re-added it. The list now shows each rule without its comment.
+>   - A new timer counted systemd's first stamp as a run. Deleting a task left systemd's stamp file, so a new task with the same name could run at once.
+>   - systemd prints `OnUnitActiveUSec`; the page shows the unit file's `OnUnitActiveSec`.
+> - Not tested: turning ufw on and off, installing updates, Restart server, service stop and start-at-boot changes, the four APIs over HTTP, and RHEL (Phase 7).
 
 **Phase 6. Packaging and CI.** `.deb`, install script, GitHub Actions on `ubuntu-latest`, an integration job in containers with nginx and Caddy.
 

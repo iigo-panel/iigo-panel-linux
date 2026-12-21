@@ -8,8 +8,8 @@ using Microsoft.Extensions.Options;
 namespace IIGO.Linux
 {
     /// <summary>
-    /// What the Linux edition adds to the shared core: websites on nginx or Caddy, site backends and certificates.
-    /// Services, the firewall and updates are added here as they are built.
+    /// What the Linux edition adds to the shared core: websites on nginx or Caddy, site backends and certificates,
+    /// and the System pages: status, processes, systemd services, scheduled tasks as timers, ufw and APT updates.
     /// </summary>
     internal static class LinuxEdition
     {
@@ -28,12 +28,21 @@ namespace IIGO.Linux
                 Feature.ViewSettings,
                 Feature.ViewRoles,
                 Feature.ViewApiKeys,
-                Feature.ViewSystemStatus
+                Feature.ViewSystemStatus,
+                Feature.ViewServices,
+                Feature.StartRestartServices,
+                Feature.ViewScheduledTasks,
+                Feature.EditScheduledTasks,
+                Feature.ViewFirewallRules,
+                Feature.EditFirewallRules
             ],
             DefaultManagerFeatures =
             [
                 Feature.ViewWebsites,
                 Feature.ViewBackends,
+                Feature.ViewFirewallRules,
+                Feature.ViewScheduledTasks,
+                Feature.ViewServices,
                 Feature.ViewRoles
             ],
             ApiAreas =
@@ -42,12 +51,25 @@ namespace IIGO.Linux
                     OperateLabel: "Read, start, stop, reload & request certificates"),
                 new(ApiScopes.Backends, "Backends", "systemd services and PHP-FPM pools. Everything also adds, changes and deletes them",
                     OperateLabel: "Read, start, stop & restart"),
+                new(ApiScopes.Firewall, "Firewall", "ufw rules. Turning the firewall on or off is only on the Firewall page"),
+                new(ApiScopes.ScheduledTasks, "Scheduled tasks", "systemd timers. Everything also adds, changes, enables, disables and deletes tasks",
+                    OperateLabel: "Read, run & stop"),
+                new(ApiScopes.Services, "Services", "systemd services. The API can't add, change, stop or delete services",
+                    OperateLabel: "Read, start & restart", HasWrite: false),
                 new(ApiScopes.Monitors, "Monitors", "Backend and HTTPS monitor status, events and settings"),
+                new(ApiScopes.Updates, "Package updates", "APT updates. Installing is only on the Check Updates page",
+                    OperateLabel: "Read & check for updates", HasWrite: false),
             ],
             MenuItems =
             [
                 new(NavSections.WebServer, "Websites", "/websites", "bi bi-globe2", Policy: Feature.ViewWebsites, Order: 10),
                 new(NavSections.WebServer, "Backends", "/backends", "bi bi-boxes", Policy: Feature.ViewBackends, Order: 20),
+                new(NavSections.System, "Status", "/status", "bi bi-activity", Policy: Feature.ViewSystemStatus, Order: 10),
+                new(NavSections.System, "Processes", "/processes", "bi bi-cpu", Policy: Feature.ViewSystemStatus, Order: 20),
+                new(NavSections.System, "Services", "/services", "bi bi-gear-wide-connected", Policy: Feature.ViewServices, Order: 30),
+                new(NavSections.System, "Scheduled Tasks", "/tasks", "bi bi-calendar-check", Policy: Feature.ViewScheduledTasks, Order: 40),
+                new(NavSections.System, "Firewall", "/firewall", "bi bi-shield-lock", Policy: Feature.ViewFirewallRules, Order: 50),
+                new(NavSections.System, "Check updates", "/checkupdates", "bi bi-cloud-arrow-down", Roles: "Administrator", Order: 60),
             ],
             SettingsSections =
             [

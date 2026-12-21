@@ -74,7 +74,7 @@ namespace IIGO.Linux.Tests
                 if (command.StartsWith(prefix, StringComparison.Ordinal))
                     return result;
             }
-            if (command.StartsWith("systemctl show iigo-backend-", StringComparison.Ordinal))
+            if (command.StartsWith("systemctl show --timestamp=unix iigo-backend-", StringComparison.Ordinal))
                 return new CommandResult(0, programState, "");
             // Not running until the panel starts it
             if (command.StartsWith("systemctl is-active iigo-backend-", StringComparison.Ordinal))

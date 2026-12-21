@@ -88,7 +88,7 @@ namespace IIGO.Linux.Services
     }
 
     /// <summary>Parsers for the /proc files, kept apart so tests can feed them sample text</summary>
-    internal static class ProcParsers
+    internal static partial class ProcParsers
     {
         /// <summary>PRETTY_NAME from /etc/os-release, such as "Ubuntu 24.04.1 LTS"</summary>
         public static string? ParseOsRelease(string text)

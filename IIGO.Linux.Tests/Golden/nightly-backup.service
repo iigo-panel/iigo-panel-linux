@@ -1,0 +1,15 @@
+# Written by IIGO Panel. Changes made here are replaced the next time the task is saved in the panel.
+# Task: nightly-backup
+
+[Unit]
+Description=IIGO task nightly-backup: Back up the shop 100%% of the time
+After=network.target
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/srv/backup
+EnvironmentFile=/etc/iigo-panel/backends/iigo-task-nightly-backup.env
+ExecStart=/bin/sh -c 'tar czf /srv/backup/shop-$$(date +%%F).tgz /var/www/shop'
+TimeoutStartSec=120min
+SyslogIdentifier=iigo-task-nightly-backup

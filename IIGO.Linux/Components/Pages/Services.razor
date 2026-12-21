@@ -1,0 +1,205 @@
+@page "/services"
+@inject SystemdServices ServiceManager
+@inject IAuthorizationService AuthorizationService
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject ILogger<Services> Logger
+@inject AuditLogService Audit
+@attribute [Authorize(Policy = Feature.ViewServices)]
+@rendermode InteractiveServer
+
+<PageTitle>Services</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+<ConfirmDialog @ref="dialog" />
+
+<PageHeader Title="Services" Subtitle="systemd services. To run your own program as a service, add it as a backend.">
+    <Actions>
+        <button @onclick="RefreshAsync" disabled="@(services == null)" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+    </Actions>
+</PageHeader>
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (!ServiceManager.SystemdRunning)
+{
+    <SectionCard>
+        <EmptyState Icon="bi-gear-wide-connected" Title="systemd isn't running" Message="The panel lists and controls services through systemd, which this server isn't running." />
+    </SectionCard>
+}
+else if (services == null)
+{
+    <LoadingState />
+}
+else
+{
+    <SectionCard Flush="true">
+        <div class="d-flex flex-wrap align-items-center gap-2 p-3 border-bottom">
+            <div class="input-group mw-input">
+                <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+                <input type="search" class="form-control" placeholder="Filter services" aria-label="Filter services"
+                       @bind="filter" @bind:event="oninput" />
+            </div>
+            <span class="text-body-secondary small">@FilteredServices.Count() of @services.Count services</span>
+        </div>
+        <div class="table-scroll">
+            <table class="table table-hover align-middle iigo-table">
+                <thead>
+                    <tr>
+                        <th>Name</th>
+                        <th>Description</th>
+                        <th>Status</th>
+                        <th>Starts</th>
+                        <th>Runs as</th>
+                        @if (HasActions)
+                        {
+                            <th class="text-end">Actions</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var service in FilteredServices)
+                    {
+                        var busy = busyServices.Contains(service.Name);
+                        <tr>
+                            <td><a class="fw-semibold" href="/services/@Uri.EscapeDataString(service.ShortName)">@service.ShortName</a></td>
+                            <td><div class="cell-truncate cell-truncate-lg" title="@service.Description">@service.Description</div></td>
+                            <td><StatusBadge Status="@service.Status" Variant="@ServiceVariant(service)" /></td>
+                            <td>@service.Startup</td>
+                            <td>@service.RunsAs</td>
+                            @if (HasActions)
+                            {
+                                <td class="text-end">
+                                    <div class="row-actions">
+                                        @if (busy)
+                                        {
+                                            <span class="spinner-border spinner-border-sm text-body-secondary" role="status" aria-label="Working"></span>
+                                        }
+                                        @if (service.ManagedPage is { } managedPage)
+                                        {
+                                            <a href="@managedPage" class="btn btn-sm btn-outline-secondary" title="The panel writes this unit; change it there">Managed by the panel</a>
+                                        }
+                                        else
+                                        {
+                                            @if (canControl && service.IsStopped && !service.IsMasked)
+                                            {
+                                                <button @onclick="@(() => StartAsync(service))" disabled="@busy" class="btn btn-sm btn-outline-success"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
+                                            }
+                                            @if (canControl && service.IsRunning && !service.IsSelf)
+                                            {
+                                                <button @onclick="@(() => RestartAsync(service))" disabled="@busy" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Restart</button>
+                                            }
+                                            @if (isAdmin && !service.IsStopped && !service.IsSelf)
+                                            {
+                                                <button @onclick="@(() => StopAsync(service))" disabled="@busy" class="btn btn-sm btn-outline-danger"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
+                                            }
+                                        }
+                                    </div>
+                                </td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </SectionCard>
+}
+
+@code {
+    ConfirmDialog dialog = default!;
+    List<ServiceInfo>? services;
+    readonly HashSet<string> busyServices = new(StringComparer.Ordinal);
+    List<ToastMessage> messages = [];
+    string filter = "";
+    string? error, errorOutput;
+    // Start and Restart are a role permission; Stop is for administrators, as on Windows
+    bool canControl, isAdmin;
+
+    bool HasActions => canControl || isAdmin;
+
+    // Every word typed has to match somewhere in the service
+    IEnumerable<ServiceInfo> FilteredServices
+    {
+        get
+        {
+            var terms = filter.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return services!.Where(service => terms.All(service.SearchText.Contains));
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        isAdmin = user.IsInRole("Administrator");
+        canControl = (await AuthorizationService.AuthorizeAsync(user, Feature.StartRestartServices)).Succeeded;
+        await RefreshAsync();
+    }
+
+    async Task RefreshAsync()
+    {
+        try
+        {
+            services = await ServiceManager.ListAsync();
+        }
+        catch (SystemdException ex)
+        {
+            (error, errorOutput) = (ex.Message, ex.Output);
+            services = [];
+        }
+    }
+
+    internal static string? ServiceVariant(ServiceInfo service) => service.Status switch
+    {
+        "Running" => null,
+        "Failed" => "danger",
+        _ => "secondary",
+    };
+
+    Task StartAsync(ServiceInfo service) =>
+        canControl ? RunAsync(service, "Started service", () => ServiceManager.StartAsync(service), "started") : Task.CompletedTask;
+
+    Task RestartAsync(ServiceInfo service) =>
+        canControl && !service.IsSelf ? RunAsync(service, "Restarted service", () => ServiceManager.RestartAsync(service), "restarted") : Task.CompletedTask;
+
+    async Task StopAsync(ServiceInfo service)
+    {
+        if (!isAdmin || service.IsSelf)
+            return;
+        var confirmed = await dialog.ShowAsync(
+            title: $"Stop {service.ShortName}?",
+            message1: service.IsCritical
+                ? $"{service.ShortName} keeps the server reachable. Stopping it can cut off your access, including to this panel."
+                : $"{service.ShortName} stops, along with services that need it. It starts again at the next boot if it starts at boot.",
+            message2: "Do you want to proceed?");
+        if (confirmed)
+            await RunAsync(service, "Stopped service", () => ServiceManager.StopAsync(service), "stopped");
+    }
+
+    async Task RunAsync(ServiceInfo service, string action, Func<Task> work, string done)
+    {
+        busyServices.Add(service.Name);
+        error = errorOutput = null;
+        var target = $"Service {service.Name}";
+        try
+        {
+            await work();
+            await Audit.RecordActionAsync(action, target);
+            messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = $"{service.ShortName} {done}." });
+        }
+        catch (SystemdException ex)
+        {
+            await Audit.RecordActionAsync(action, target, ex.Message, succeeded: false);
+            (error, errorOutput) = (ex.Message, ex.Output);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "{Action} failed for {Target}", action, target);
+            await Audit.RecordFailedActionAsync(action, target, ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            busyServices.Remove(service.Name);
+        }
+        await RefreshAsync();
+    }
+}

@@ -1,0 +1,284 @@
+@page "/tasks/{Id:int}"
+@using IIGO.Linux.Tasks
+@inject TaskService TaskService
+@inject IAuthorizationService AuthorizationService
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject AuditLogService Audit
+@inject NavigationManager Navigation
+@attribute [Authorize(Policy = Feature.ViewScheduledTasks)]
+@rendermode InteractiveServer
+
+<PageTitle>@(task?.Name ?? "Task")</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+<ConfirmDialog @ref="dialog" />
+
+@if (task == null || draft == null)
+{
+    <PageHeader Title="Task" ParentText="Scheduled Tasks" ParentHref="/tasks" />
+    @if (loaded)
+    {
+        <EmptyState Icon="bi-calendar-x" Title="Not found" Message="@($"Task {Id} doesn't exist. It may have been deleted.")" />
+    }
+    else
+    {
+        <LoadingState />
+    }
+}
+else
+{
+    <PageHeader Title="@task.Name" Subtitle="@TaskSchedule.Describe(task.Settings)" ParentText="Scheduled Tasks" ParentHref="/tasks">
+        <TitleExtra>
+            @if (status != null)
+            {
+                <StatusBadge Status="@status.State" Variant="@(status.State switch { "Running" => "primary", "Scheduled" => "success", _ => "secondary" })" />
+            }
+        </TitleExtra>
+        <Actions>
+            @if (canEdit)
+            {
+                @if (status?.IsRunning == true)
+                {
+                    <button class="btn btn-outline-danger" disabled="@busy" @onclick="StopAsync"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop run</button>
+                }
+                else
+                {
+                    <button class="btn btn-outline-secondary" disabled="@busy" @onclick="RunAsync"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Run now</button>
+                }
+                @if (task.Enabled)
+                {
+                    <button class="btn btn-outline-secondary" disabled="@busy" @onclick="@(() => SetEnabledAsync(false))"><i class="bi bi-pause-fill me-1" aria-hidden="true"></i>Turn off schedule</button>
+                }
+                else
+                {
+                    <button class="btn btn-outline-success" disabled="@busy" @onclick="@(() => SetEnabledAsync(true))"><i class="bi bi-calendar-check me-1" aria-hidden="true"></i>Turn on schedule</button>
+                }
+                <button class="btn btn-outline-danger" disabled="@busy" @onclick="DeleteAsync"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+            }
+            <button class="btn btn-outline-secondary" disabled="@busy" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+        </Actions>
+    </PageHeader>
+
+    <ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+    <div class="row g-3">
+        <div class="col-lg-4">
+            <SectionCard Title="Now" Class="h-100">
+                <dl class="row mb-0 small">
+                    <dt class="col-5">State</dt>
+                    <dd class="col-7">@(status?.State ?? "…")</dd>
+                    <dt class="col-5">Next run</dt>
+                    <dd class="col-7">@(status?.NextRun?.ToLocalTime().ToString("g") ?? (task.Enabled ? "—" : "Schedule is off"))</dd>
+                    <dt class="col-5">Last run</dt>
+                    <dd class="col-7">@(status?.LastRun?.ToLocalTime().ToString("g") ?? "Not yet")</dd>
+                    @if (status?.LastResult is string result)
+                    {
+                        <dt class="col-5">Result</dt>
+                        <dd class="col-7">
+                            <StatusBadge Status="@result" Variant="@(result == "Succeeded" ? "success" : "danger")" />
+                            @if (status.LastExitCode is int exitCode && exitCode != 0)
+                            {
+                                <span class="ms-1">exit code @exitCode</span>
+                            }
+                        </dd>
+                    }
+                    <dt class="col-5">Timer</dt>
+                    <dd class="col-7"><code>@task.TimerName</code></dd>
+                    <dt class="col-5">Service</dt>
+                    <dd class="col-7"><code>@task.ServiceName</code></dd>
+                </dl>
+            </SectionCard>
+        </div>
+
+        <div class="col-lg-8">
+            <SectionCard Title="Settings" Class="h-100">
+                <TaskFields Model="draft" Errors="errors" ReadOnly="@(!canEdit)" ShowEnvironmentValues="canEdit" Preview="preview" OnScheduleChanged="PreviewAsync" />
+                @if (canEdit)
+                {
+                    <button class="btn btn-primary mt-3" disabled="@busy" @onclick="SaveAsync">Save</button>
+                    <span class="form-text ms-2">A run in progress finishes with the old settings.</span>
+                }
+            </SectionCard>
+        </div>
+    </div>
+
+    <SectionCard Title="Log" Subtitle="What the last runs printed: the last 100 lines from the journal." Class="mt-3">
+        <pre class="small mb-0" style="max-height: 28rem; overflow: auto;"><code>@(string.IsNullOrWhiteSpace(log) ? "Nothing logged yet." : log)</code></pre>
+    </SectionCard>
+
+    @foreach (var file in TaskService.Render(task))
+    {
+        <SectionCard Title="@System.IO.Path.GetFileName(file.Path)" Subtitle="@file.Path" Class="mt-3">
+            <pre class="small mb-0"><code>@(file.Private && !canEdit ? "Only shown to users who can change tasks." : file.Content)</code></pre>
+        </SectionCard>
+    }
+}
+
+@code {
+    [Parameter]
+    public int Id { get; set; }
+
+    ConfirmDialog dialog = default!;
+    ManagedTask? task, draft;
+    TaskRunStatus? status;
+    SchedulePreview? preview;
+    IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
+    List<ToastMessage> messages = [];
+    string? log, error, errorOutput;
+    bool canEdit, busy, loaded;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditScheduledTasks)).Succeeded;
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        task = await TaskService.GetAsync(Id);
+        loaded = true;
+        if (task == null)
+            return;
+        draft = task.Copy();
+        errors = new Dictionary<string, string>();
+        await RefreshStatusAsync();
+        await PreviewAsync();
+    }
+
+    async Task RefreshStatusAsync()
+    {
+        if (task == null)
+            return;
+        status = await TaskService.GetStatusAsync(task);
+        log = TaskService.Problem == null ? await TaskService.GetLogAsync(task) : null;
+    }
+
+    async Task PreviewAsync()
+    {
+        if (draft != null && TaskService.Problem == null)
+            preview = await TaskService.PreviewAsync(draft.Settings);
+    }
+
+    async Task RefreshAsync()
+    {
+        busy = true;
+        try
+        {
+            await RefreshStatusAsync();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    string Target => $"Task {task!.Name} ({task.Id})";
+
+    async Task SaveAsync()
+    {
+        busy = true;
+        error = errorOutput = null;
+        try
+        {
+            var settings = draft!.Settings.Clone();
+            var result = await TaskService.UpdateAsync(Id, x => x.Settings = settings);
+            if (result.Errors != null)
+            {
+                errors = result.Errors;
+                return;
+            }
+            await Audit.RecordActionAsync("Changed scheduled task", Target, result.Succeeded ? $"{TaskSchedule.Describe(settings)}: {settings.Command}" : result.Message, result.Succeeded);
+            await Finish(result);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    async Task SetEnabledAsync(bool enabled)
+    {
+        busy = true;
+        error = errorOutput = null;
+        try
+        {
+            var result = await TaskService.SetEnabledAsync(Id, enabled);
+            await Audit.RecordActionAsync(enabled ? "Turned on scheduled task" : "Turned off scheduled task", Target, result.Succeeded ? null : result.Message, result.Succeeded);
+            await Finish(result);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    async Task RunAsync()
+    {
+        busy = true;
+        error = errorOutput = null;
+        try
+        {
+            var result = await TaskService.RunNowAsync(task!);
+            await Audit.RecordActionAsync("Ran scheduled task", Target, result.Succeeded ? null : result.Message, result.Succeeded);
+            // A short run is over by the time the state is read again
+            await Task.Delay(500);
+            await Finish(result);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    async Task StopAsync()
+    {
+        busy = true;
+        error = errorOutput = null;
+        try
+        {
+            var result = await TaskService.StopAsync(task!);
+            await Audit.RecordActionAsync("Stopped scheduled task", Target, result.Succeeded ? null : result.Message, result.Succeeded);
+            await Finish(result);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    async Task DeleteAsync()
+    {
+        var confirmed = await dialog.ShowAsync(
+            title: $"Delete {task!.Name}?",
+            message1: "Its timer and service are removed, and a run in progress is stopped. Its log stays in the journal.",
+            message2: "Do you want to proceed?");
+        if (!confirmed)
+            return;
+
+        busy = true;
+        try
+        {
+            var result = await TaskService.DeleteAsync(Id);
+            await Audit.RecordActionAsync("Deleted scheduled task", Target, result.Succeeded ? null : result.Message, result.Succeeded);
+            if (result.Succeeded)
+                Navigation.NavigateTo("/tasks");
+            else
+                (error, errorOutput) = (result.Message, result.Output);
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    async Task Finish(TaskResult result)
+    {
+        if (result.Succeeded && result.Error == null)
+            messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = result.Message });
+        else
+            (error, errorOutput) = (result.Message, result.Output);
+        if (result.Succeeded)
+            await LoadAsync();
+    }
+}

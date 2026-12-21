@@ -1,0 +1,231 @@
+@* A scheduled task's settings, for the Add Task page and the task's own page *@
+@using IIGO.Linux.Backends
+@using IIGO.Linux.Tasks
+
+<div class="row g-3">
+    @if (IsNew)
+    {
+        <div class="col-md-6">
+            <label for="task-name" class="form-label">Name</label>
+            <input id="task-name" class="form-control @Invalid("Name")" @bind="Model.Name" placeholder="nightly-backup" maxlength="40" />
+            <div class="form-text">Lower-case letters, digits and hyphens. Names the timer: iigo-task-<em>name</em>. Can't be changed later.</div>
+            <Error For="Name" Errors="Errors" />
+        </div>
+    }
+    <div class="@(IsNew ? "col-md-6" : "col-12")">
+        <label for="task-description" class="form-label">Description</label>
+        <input id="task-description" class="form-control @Invalid("Description")" @bind="Model.Settings.Description" disabled="@ReadOnly" maxlength="@TaskValidator.MaxDescriptionLength" placeholder="(optional)" />
+        <Error For="Description" Errors="Errors" />
+    </div>
+
+    <div class="col-12">
+        <label for="task-command" class="form-label">Command</label>
+        <input id="task-command" class="form-control font-monospace @Invalid("Command")" @bind="Model.Settings.Command" disabled="@ReadOnly" placeholder="/usr/bin/php /var/www/shop/cron.php" />
+        <div class="form-text">The program's full path, then its arguments. For pipes or redirects, use <code>/bin/sh -c '…'</code>. What it prints goes to the log below.</div>
+        <Error For="Command" Errors="Errors" />
+    </div>
+    <div class="col-md-6">
+        <label for="task-workdir" class="form-label">Working folder</label>
+        <input id="task-workdir" class="form-control font-monospace @Invalid("WorkingDirectory")" @bind="Model.Settings.WorkingDirectory" disabled="@ReadOnly" placeholder="/ (the default)" />
+        <Error For="WorkingDirectory" Errors="Errors" />
+    </div>
+    <div class="col-md-3">
+        <label for="task-user" class="form-label">Run as</label>
+        <input id="task-user" class="form-control font-monospace @Invalid("User")" @bind="Model.Settings.User" disabled="@ReadOnly" placeholder="root" />
+        <div class="form-text">root has full control of the server.</div>
+        <Error For="User" Errors="Errors" />
+    </div>
+    <div class="col-md-3">
+        <label for="task-group" class="form-label">Group</label>
+        <input id="task-group" class="form-control font-monospace @Invalid("Group")" @bind="Model.Settings.Group" disabled="@ReadOnly" placeholder="(the account's own)" />
+        <Error For="Group" Errors="Errors" />
+    </div>
+
+    <div class="col-12">
+        <span class="form-label d-block">Schedule</span>
+        <div class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label for="task-schedule" class="form-label small">Runs</label>
+                <select id="task-schedule" class="form-select @Invalid("Schedule")" @bind="Model.Settings.Schedule" @bind:after="ScheduleChangedAsync" disabled="@ReadOnly">
+                    <option value="@ScheduleKind.Minutes">Every few minutes</option>
+                    <option value="@ScheduleKind.Hourly">Hourly</option>
+                    <option value="@ScheduleKind.Daily">Daily</option>
+                    <option value="@ScheduleKind.Weekly">Weekly</option>
+                    <option value="@ScheduleKind.Monthly">Monthly</option>
+                    <option value="@ScheduleKind.Custom">Custom</option>
+                </select>
+            </div>
+            @switch (Model.Settings.Schedule)
+            {
+                case ScheduleKind.Minutes:
+                    <div class="col-md-3">
+                        <label for="task-interval" class="form-label small">Every (minutes)</label>
+                        <input id="task-interval" type="number" min="1" max="59" class="form-control @Invalid("IntervalMinutes")" @bind="Model.Settings.IntervalMinutes" @bind:after="ScheduleChangedAsync" disabled="@ReadOnly" />
+                    </div>
+                    break;
+                case ScheduleKind.Hourly:
+                    <div class="col-md-3">
+                        <label for="task-minute" class="form-label small">Minutes past the hour</label>
+                        <input id="task-minute" type="number" min="0" max="59" class="form-control @Invalid("Minute")" @bind="Model.Settings.Minute" @bind:after="ScheduleChangedAsync" disabled="@ReadOnly" />
+                    </div>
+                    break;
+                case ScheduleKind.Custom:
+                    <div class="col-md-9">
+                        <label for="task-calendar" class="form-label small">Calendar expression</label>
+                        <input id="task-calendar" class="form-control font-monospace @Invalid("Calendar")" @bind="Model.Settings.Calendar" @bind:after="ScheduleChangedAsync" disabled="@ReadOnly" placeholder="Mon..Fri *-*-* 08:30" />
+                    </div>
+                    break;
+                default:
+                    @if (Model.Settings.Schedule == ScheduleKind.Monthly)
+                    {
+                        <div class="col-md-3">
+                            <label for="task-day" class="form-label small">Day</label>
+                            <select id="task-day" class="form-select @Invalid("DayOfMonth")" @bind="Model.Settings.DayOfMonth" @bind:after="ScheduleChangedAsync" disabled="@ReadOnly">
+                                @for (var day = 1; day <= 31; day++)
+                                {
+                                    <option value="@day">@day</option>
+                                }
+                                <option value="0">Last day</option>
+                            </select>
+                        </div>
+                    }
+                    <div class="col-md-3">
+                        <label for="task-time" class="form-label small">At</label>
+                        <input id="task-time" class="form-control font-monospace @Invalid("Time")" @bind="Model.Settings.Time" @bind:after="ScheduleChangedAsync" disabled="@ReadOnly" placeholder="03:00" maxlength="5" />
+                    </div>
+                    break;
+            }
+        </div>
+        @if (Model.Settings.Schedule == ScheduleKind.Weekly)
+        {
+            <div class="mt-2">
+                @foreach (var day in Week)
+                {
+                    <div class="form-check form-check-inline">
+                        <input class="form-check-input" type="checkbox" id="day-@day" checked="@Model.Settings.Days.Contains(day)" disabled="@ReadOnly" @onchange="@(e => ToggleDayAsync(day, (bool)e.Value!))" />
+                        <label class="form-check-label" for="day-@day">@day.ToString()[..3]</label>
+                    </div>
+                }
+            </div>
+        }
+        @if (Model.Settings.Schedule == ScheduleKind.Custom)
+        {
+            <div class="form-text">systemd's OnCalendar= format, such as <code>hourly</code>, <code>*-*-* 04,16:00</code> or <code>Sat *-*-1..7 02:00</code> (the first Saturday of each month).</div>
+        }
+        else if (Model.Settings.Schedule == ScheduleKind.Monthly && Model.Settings.DayOfMonth > 28)
+        {
+            <div class="form-text">Months without day @Model.Settings.DayOfMonth are skipped. Pick Last day to run in every month.</div>
+        }
+        @foreach (var field in ScheduleFields.Where(Errors.ContainsKey).Take(1))
+        {
+            <Error For="@field" Errors="Errors" />
+        }
+        @if (Preview != null)
+        {
+            <div class="small mt-2">
+                @if (Preview.Error != null)
+                {
+                    <span class="text-danger">@Preview.Error</span>
+                }
+                else if (Preview.NextRuns.Count > 0)
+                {
+                    <span class="text-body-secondary me-1">Next runs:</span>@string.Join(" · ", Preview.NextRuns)
+                }
+            </div>
+        }
+        <div class="form-text">Times are in the server's time zone.</div>
+    </div>
+
+    <div class="col-md-4">
+        <label for="task-limit" class="form-label">Time limit (minutes)</label>
+        <input id="task-limit" type="number" min="0" max="@TaskValidator.MaxTimeLimitMinutes" class="form-control @Invalid("TimeLimitMinutes")" @bind="Model.Settings.TimeLimitMinutes" disabled="@ReadOnly" />
+        <div class="form-text">Stopped if still running after this. 0: no limit. A run that's still going holds back the next.</div>
+        <Error For="TimeLimitMinutes" Errors="Errors" />
+    </div>
+    <div class="col-md-4">
+        <label for="task-delay" class="form-label">Random delay (minutes)</label>
+        <input id="task-delay" type="number" min="0" max="1440" class="form-control @Invalid("RandomDelayMinutes")" @bind="Model.Settings.RandomDelayMinutes" disabled="@ReadOnly" />
+        <div class="form-text">Starts up to this much later, so servers don't all run at once.</div>
+        <Error For="RandomDelayMinutes" Errors="Errors" />
+    </div>
+    <div class="col-md-4 d-flex align-items-center">
+        <div class="form-check">
+            <input class="form-check-input" type="checkbox" id="task-catchup" @bind="Model.Settings.CatchUp" disabled="@ReadOnly" />
+            <label class="form-check-label" for="task-catchup">Catch up on a missed run when the server starts</label>
+        </div>
+    </div>
+
+    <div class="col-12">
+        <span class="form-label d-block">Environment variables</span>
+        @if (!ShowEnvironmentValues && Model.Settings.Environment.Count > 0)
+        {
+            <p class="small text-body-secondary mb-1">Values are shown to users who can change tasks.</p>
+        }
+        @for (var i = 0; i < Model.Settings.Environment.Count; i++)
+        {
+            var variable = Model.Settings.Environment[i];
+            var index = i;
+            <div class="input-group mb-2">
+                <input class="form-control font-monospace" style="max-width: 16rem" aria-label="Name" placeholder="NAME" @bind="variable.Name" disabled="@ReadOnly" />
+                @if (ShowEnvironmentValues)
+                {
+                    <input class="form-control font-monospace" aria-label="Value" placeholder="value" @bind="variable.Value" disabled="@ReadOnly" />
+                }
+                else
+                {
+                    <input class="form-control" aria-label="Value" value="••••••" disabled />
+                }
+                @if (!ReadOnly)
+                {
+                    <button type="button" class="btn btn-outline-danger" title="Remove @variable.Name" @onclick="@(() => Model.Settings.Environment.RemoveAt(index))"><i class="bi bi-x-lg" aria-hidden="true"></i><span class="visually-hidden">Remove</span></button>
+                }
+            </div>
+        }
+        @if (!ReadOnly)
+        {
+            <button type="button" class="btn btn-sm btn-outline-secondary" @onclick="@(() => Model.Settings.Environment.Add(new EnvironmentVariable()))"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add variable</button>
+        }
+        <div class="form-text">Kept in a file only root can read.</div>
+        <Error For="Environment" Errors="Errors" />
+    </div>
+</div>
+
+@code {
+    static readonly DayOfWeek[] Week = [DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday];
+    static readonly string[] ScheduleFields = ["Schedule", "IntervalMinutes", "Minute", "Time", "Days", "DayOfMonth", "Calendar"];
+
+    [Parameter, EditorRequired]
+    public ManagedTask Model { get; set; } = default!;
+
+    [Parameter]
+    public bool IsNew { get; set; }
+
+    [Parameter]
+    public bool ReadOnly { get; set; }
+
+    [Parameter]
+    public bool ShowEnvironmentValues { get; set; } = true;
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string> Errors { get; set; } = new Dictionary<string, string>();
+
+    /// <summary>The next runs of the schedule as it is in the form</summary>
+    [Parameter]
+    public SchedulePreview? Preview { get; set; }
+
+    /// <summary>Called when the schedule changes, so the page can work out the next runs again</summary>
+    [Parameter]
+    public EventCallback OnScheduleChanged { get; set; }
+
+    string Invalid(string field) => Errors.ContainsKey(field) ? "is-invalid" : "";
+
+    Task ScheduleChangedAsync() => OnScheduleChanged.InvokeAsync();
+
+    async Task ToggleDayAsync(DayOfWeek day, bool on)
+    {
+        Model.Settings.Days.Remove(day);
+        if (on)
+            Model.Settings.Days.Add(day);
+        await ScheduleChangedAsync();
+    }
+}

@@ -1,0 +1,209 @@
+@page "/services/{Name}"
+@inject SystemdServices ServiceManager
+@inject IAuthorizationService AuthorizationService
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject ILogger<ServiceDetails> Logger
+@inject AuditLogService Audit
+@attribute [Authorize(Policy = Feature.ViewServices)]
+@rendermode InteractiveServer
+
+<PageTitle>@(service?.ShortName ?? Name)</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+<ConfirmDialog @ref="dialog" />
+
+<nav aria-label="breadcrumb">
+    <ol class="breadcrumb">
+        <li class="breadcrumb-item"><a href="/services">Services</a></li>
+        <li class="breadcrumb-item active" aria-current="page">@(service?.ShortName ?? Name)</li>
+    </ol>
+</nav>
+
+@if (loading)
+{
+    <LoadingState />
+}
+else if (service == null)
+{
+    <PageHeader Title="@Name" />
+    <SectionCard>
+        <EmptyState Icon="bi-question-circle" Title="No such service" Message="systemd doesn't know a service by this name." />
+    </SectionCard>
+}
+else
+{
+    <PageHeader Title="@service.ShortName" Subtitle="@service.Description">
+        <Actions>
+            @if (service.ManagedPage is { } managedPage)
+            {
+                <a href="@managedPage" class="btn btn-outline-secondary">Managed by the panel</a>
+            }
+            else
+            {
+                @if (canControl && service.IsStopped && !service.IsMasked)
+                {
+                    <button disabled="@busy" @onclick="StartAsync" class="btn btn-outline-success"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
+                }
+                @if (canControl && service.IsRunning && !service.IsSelf)
+                {
+                    <button disabled="@busy" @onclick="RestartAsync" class="btn btn-outline-secondary"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>Restart</button>
+                }
+                @if (isAdmin && !service.IsStopped && !service.IsSelf)
+                {
+                    <button disabled="@busy" @onclick="StopAsync" class="btn btn-outline-danger"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
+                }
+                @if (isAdmin && service.CanChangeStartup && !service.IsSelf)
+                {
+                    <button disabled="@busy" @onclick="ToggleStartupAsync" class="btn btn-outline-secondary">
+                        <i class="bi @(service.UnitFileState == "enabled" ? "bi-toggle-on" : "bi-toggle-off") me-1" aria-hidden="true"></i>@(service.UnitFileState == "enabled" ? "Don't start at boot" : "Start at boot")
+                    </button>
+                }
+            }
+            <button disabled="@busy" @onclick="LoadAsync" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+        </Actions>
+    </PageHeader>
+
+    <ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+    <SectionCard Title="Service">
+        <dl class="row mb-0">
+            <dt class="col-sm-3">Status</dt>
+            <dd class="col-sm-9"><StatusBadge Status="@service.Status" Variant="@Services.ServiceVariant(service)" /> <span class="small text-body-secondary ms-1">@service.ActiveState (@service.SubState)</span></dd>
+            <dt class="col-sm-3">Starts</dt>
+            <dd class="col-sm-9">@service.Startup <span class="small text-body-secondary ms-1">@service.UnitFileState</span></dd>
+            <dt class="col-sm-3">Runs as</dt>
+            <dd class="col-sm-9">@service.RunsAs</dd>
+            @if (service.MainPid is { } pid)
+            {
+                <dt class="col-sm-3">Process</dt>
+                <dd class="col-sm-9 tabular-nums">@pid</dd>
+            }
+            @if (service.MemoryBytes is { } memory)
+            {
+                <dt class="col-sm-3">Memory</dt>
+                <dd class="col-sm-9 tabular-nums">@((memory / 1048576.0).ToString("N0")) MB</dd>
+            }
+            @if (service.Since is { } since && service.IsRunning)
+            {
+                <dt class="col-sm-3">Running since</dt>
+                <dd class="col-sm-9">@since.ToLocalTime().ToString("g")</dd>
+            }
+            @if (service.Command.Length > 0)
+            {
+                <dt class="col-sm-3">Command</dt>
+                <dd class="col-sm-9"><code class="text-break">@service.Command</code></dd>
+            }
+            @if (service.FragmentPath.Length > 0)
+            {
+                <dt class="col-sm-3">Unit file</dt>
+                <dd class="col-sm-9"><code>@service.FragmentPath</code></dd>
+            }
+        </dl>
+        @if (service.IsSelf)
+        {
+            <p class="small text-body-secondary mt-3 mb-0">This is the panel's own service, so it can't be stopped or restarted here.</p>
+        }
+    </SectionCard>
+
+    <SectionCard Title="Log" Subtitle="The last 100 lines from the journal." Class="mt-3">
+        <pre class="small border rounded p-2 mb-0" style="max-height: 28rem; overflow: auto;">@(string.IsNullOrWhiteSpace(log) ? "Nothing in the journal." : log)</pre>
+    </SectionCard>
+}
+
+@code {
+    [Parameter]
+    public string Name { get; set; } = "";
+
+    ConfirmDialog dialog = default!;
+    ServiceInfo? service;
+    string? log, error, errorOutput;
+    List<ToastMessage> messages = [];
+    bool loading = true, busy, canControl, isAdmin;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        isAdmin = user.IsInRole("Administrator");
+        canControl = (await AuthorizationService.AuthorizeAsync(user, Feature.StartRestartServices)).Succeeded;
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        try
+        {
+            service = await ServiceManager.GetAsync(Name);
+            log = service == null ? null : await ServiceManager.GetLogAsync(service);
+        }
+        catch (SystemdException ex)
+        {
+            (error, errorOutput) = (ex.Message, ex.Output);
+        }
+        loading = false;
+    }
+
+    Task StartAsync() => canControl ? RunAsync("Started service", () => ServiceManager.StartAsync(service!), "started") : Task.CompletedTask;
+
+    Task RestartAsync() => canControl ? RunAsync("Restarted service", () => ServiceManager.RestartAsync(service!), "restarted") : Task.CompletedTask;
+
+    async Task StopAsync()
+    {
+        if (!isAdmin)
+            return;
+        var confirmed = await dialog.ShowAsync(
+            title: $"Stop {service!.ShortName}?",
+            message1: service.IsCritical
+                ? $"{service.ShortName} keeps the server reachable. Stopping it can cut off your access, including to this panel."
+                : $"{service.ShortName} stops, along with services that need it. It starts again at the next boot if it starts at boot.",
+            message2: "Do you want to proceed?");
+        if (confirmed)
+            await RunAsync("Stopped service", () => ServiceManager.StopAsync(service), "stopped");
+    }
+
+    async Task ToggleStartupAsync()
+    {
+        if (!isAdmin)
+            return;
+        var atBoot = service!.UnitFileState != "enabled";
+        if (!atBoot && service.IsCritical)
+        {
+            var confirmed = await dialog.ShowAsync(
+                title: $"Stop {service.ShortName} starting at boot?",
+                message1: $"{service.ShortName} keeps the server reachable. If it doesn't start at the next boot, you may not be able to reach the server.",
+                message2: "Do you want to proceed?");
+            if (!confirmed)
+                return;
+        }
+        await RunAsync(atBoot ? "Set service to start at boot" : "Set service not to start at boot",
+            () => ServiceManager.SetStartsAtBootAsync(service, atBoot), atBoot ? "now starts at boot" : "no longer starts at boot");
+    }
+
+    async Task RunAsync(string action, Func<Task> work, string done)
+    {
+        busy = true;
+        error = errorOutput = null;
+        var target = $"Service {service!.Name}";
+        try
+        {
+            await work();
+            await Audit.RecordActionAsync(action, target);
+            messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = $"{service.ShortName} {done}." });
+        }
+        catch (SystemdException ex)
+        {
+            await Audit.RecordActionAsync(action, target, ex.Message, succeeded: false);
+            (error, errorOutput) = (ex.Message, ex.Output);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "{Action} failed for {Target}", action, target);
+            await Audit.RecordFailedActionAsync(action, target, ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+        await LoadAsync();
+    }
+}

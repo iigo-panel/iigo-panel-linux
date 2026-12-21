@@ -1,4 +1,5 @@
 using IIGO.Linux.Backends;
+using IIGO.Linux.Tasks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.ChangeTracking;
 using System.Text.Json;
@@ -18,6 +19,8 @@ namespace IIGO.Linux.Sites
         public DbSet<ManagedBackend> Backends => Set<ManagedBackend>();
 
         public DbSet<BackendEvent> BackendEvents => Set<BackendEvent>();
+
+        public DbSet<ManagedTask> Tasks => Set<ManagedTask>();
 
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
@@ -64,6 +67,23 @@ namespace IIGO.Linux.Sites
             backendEvent.Property(x => x.Kind).HasMaxLength(20).IsRequired();
             backendEvent.Property(x => x.Details).HasMaxLength(500);
             backendEvent.HasIndex(x => new { x.BackendName, x.Time });
+
+            var task = modelBuilder.Entity<ManagedTask>();
+            task.ToTable("LinuxTask");
+            task.Property(x => x.Name).HasMaxLength(40).IsRequired();
+            task.HasIndex(x => x.Name).IsUnique();
+            task.Ignore(x => x.ServiceName);
+            task.Ignore(x => x.TimerName);
+            task.Property(x => x.Settings)
+                .HasColumnName("SettingsJson")
+                .IsRequired()
+                .HasConversion(
+                    value => JsonSerializer.Serialize(value, TaskJson.Options),
+                    json => JsonSerializer.Deserialize<TaskSettings>(json, TaskJson.Options) ?? new TaskSettings(),
+                    new ValueComparer<TaskSettings>(
+                        (a, b) => JsonSerializer.Serialize(a, TaskJson.Options) == JsonSerializer.Serialize(b, TaskJson.Options),
+                        value => JsonSerializer.Serialize(value, TaskJson.Options).GetHashCode(),
+                        value => value.Clone()));
         }
     }
 }

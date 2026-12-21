@@ -1,0 +1,14 @@
+# Written by IIGO Panel. Changes made here are replaced the next time the task is saved in the panel.
+# Task: nightly-backup
+
+[Unit]
+Description=Schedule for IIGO task nightly-backup
+
+[Timer]
+OnCalendar=Wed,Sun *-*-* 02:30:00
+Persistent=true
+RandomizedDelaySec=10min
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

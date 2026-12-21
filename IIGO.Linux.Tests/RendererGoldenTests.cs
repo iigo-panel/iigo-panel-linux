@@ -128,7 +128,7 @@ namespace IIGO.Linux.Tests
             Assert.Contains("# Site: Café } { # \"quoted\" (id 1)\n", text);
         }
 
-        static void Compare(string file, string actual, [CallerFilePath] string source = "")
+        internal static void Compare(string file, string actual, [CallerFilePath] string source = "")
         {
             // The source folder when run from a checkout; the copy next to the tests when run from a published build
             var folder = Path.Combine(Path.GetDirectoryName(source)!, "Golden");

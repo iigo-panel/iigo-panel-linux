@@ -1,0 +1,311 @@
+@page "/checkupdates"
+@inject AptUpdateService Updates
+@inject SystemdServices Systemd
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject AuditLogService Audit
+@inject ILogger<CheckUpdates> Logger
+@attribute [Authorize(Roles = "Administrator")]
+@rendermode InteractiveServer
+@implements IDisposable
+
+<PageTitle>Check Updates</PageTitle>
+
+<ConfirmDialog @ref="dialog" />
+
+<PageHeader Title="Check for Updates" Subtitle="Package updates through APT.">
+    <Actions>
+        @if (Updates.LastChecked is { } lastChecked)
+        {
+            <span class="text-body-secondary small">Last checked: @lastChecked.ToLocalTime().ToString("g")</span>
+        }
+        @if (Updates.Available)
+        {
+            <button class="btn btn-outline-secondary" @onclick="RecheckAsync" disabled="@(Updates.IsInstalling || Updates.IsChecking)">
+                <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>@(Updates.IsChecking ? "Checking…" : "Recheck")
+            </button>
+        }
+        @if (Updates.Updates is { Count: > 0 })
+        {
+            <button class="btn btn-primary" @onclick="InstallSelectedAsync" disabled="@(Updates.IsInstalling || Updates.IsChecking || selected.Count == 0)">
+                <i class="bi bi-download me-1" aria-hidden="true"></i>Install Selected (@selected.Count)
+            </button>
+        }
+    </Actions>
+</PageHeader>
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (!Updates.Available)
+{
+    <SectionCard>
+        <EmptyState Icon="bi-box-seam" Title="APT isn't on this server" Message="The panel installs updates through APT, on Debian and Ubuntu. dnf support comes with RHEL support." />
+    </SectionCard>
+}
+else
+{
+    @if (reboot.Required)
+    {
+        <div class="alert alert-warning d-flex align-items-start gap-2">
+            <i class="bi bi-exclamation-circle-fill" aria-hidden="true"></i>
+            <div class="flex-grow-1">
+                <strong>Restart required</strong> — Installed updates take full effect after the server restarts@(reboot.Packages.Count > 0 ? $": {string.Join(", ", reboot.Packages)}" : "").
+            </div>
+            @if (Systemd.SystemdRunning)
+            {
+                <button class="btn btn-sm btn-warning text-nowrap" @onclick="RestartServerAsync" disabled="@(busy || Updates.IsInstalling)">
+                    <i class="bi bi-bootstrap-reboot me-1" aria-hidden="true"></i>Restart server
+                </button>
+            }
+        </div>
+    }
+
+    @if (Updates.LastError != null)
+    {
+        <div class="alert alert-danger d-flex align-items-start gap-2">
+            <i class="bi bi-exclamation-triangle-fill" aria-hidden="true"></i>
+            <div style="overflow-wrap:anywhere"><strong>Update check had problems</strong> — @Updates.LastError</div>
+        </div>
+    }
+
+    <SectionCard Class="mb-3">
+        <dl class="row mb-0">
+            <dt class="col-sm-4">Automatic security updates</dt>
+            <dd class="col-sm-8">
+                @if (!automatic.Installed)
+                {
+                    <span>Off. unattended-upgrades isn't installed.</span>
+                }
+                else
+                {
+                    <StatusBadge Status="@(automatic.Enabled ? "On" : "Off")" Variant="@(automatic.Enabled ? "success" : "warning")" />
+                    @if (automatic.LastRun is { } lastRun)
+                    {
+                        <span class="text-body-secondary small ms-2">Last ran @lastRun.ToLocalTime().ToString("g")</span>
+                    }
+                }
+            </dd>
+            @if (!Systemd.SystemdRunning)
+            {
+                <dt class="col-sm-4">Restarts</dt>
+                <dd class="col-sm-8 mb-0">systemd isn't running, so the panel can't restart this server.</dd>
+            }
+        </dl>
+    </SectionCard>
+
+    @if (Updates.Current is { } run && (run.IsRunning || showRun))
+    {
+        <SectionCard Title="@(run.IsRunning ? "Installing updates" : run.State == UpdateRunState.Succeeded ? "Updates installed" : "Install failed")" Class="mb-3">
+            <Actions>
+                @if (run.IsRunning)
+                {
+                    <span class="spinner-border spinner-border-sm text-body-secondary" role="status" aria-label="Installing"></span>
+                }
+                else
+                {
+                    <button class="btn btn-sm btn-outline-secondary" @onclick="@(() => showRun = false)">Hide</button>
+                }
+            </Actions>
+            <ChildContent>
+                <p class="small text-body-secondary mb-2">Started by @run.StartedBy at @run.StartedAt.ToLocalTime().ToString("g"). It keeps running if you leave this page.</p>
+                <pre class="small border rounded p-2 mb-0" style="max-height: 24rem; overflow: auto;" role="log" aria-live="polite"><code>@foreach (var line in run.GetLines())
+{<span class="@(line.IsError ? "text-danger" : "")">@(line.Text + "\n")</span>}</code></pre>
+            </ChildContent>
+        </SectionCard>
+    }
+
+    @if (Updates.Updates == null)
+    {
+        @if (Updates.IsChecking)
+        {
+            <LoadingState Text="Checking for updates. This page updates when the check finishes." />
+        }
+        else
+        {
+            <SectionCard>
+                <EmptyState Icon="bi-hourglass-split" Title="No check has finished yet." Message="Updates are listed shortly after the panel starts, and checked once a week." />
+            </SectionCard>
+        }
+    }
+    else if (Updates.Updates.Count == 0)
+    {
+        <SectionCard>
+            <EmptyState Icon="bi-check-circle" Title="This server is up to date." />
+        </SectionCard>
+    }
+    else
+    {
+        <SectionCard Flush="true">
+            <div class="d-flex flex-wrap align-items-center gap-2 p-3 border-bottom">
+                <span class="text-body-secondary small">@Updates.Updates.Count updates, @Updates.Updates.Count(x => x.IsSecurity) of them security updates</span>
+                <button class="btn btn-sm btn-outline-secondary ms-auto" @onclick="SelectSecurity" disabled="@Updates.IsInstalling">Select security updates</button>
+            </div>
+            <div class="table-scroll">
+                <table class="table table-hover align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th style="width:1%">
+                                <input type="checkbox" class="form-check-input" aria-label="Select all updates" checked="@(selected.Count == Updates.Updates.Count)"
+                                       @onchange="@(e => SelectAll((bool)e.Value!))" disabled="@Updates.IsInstalling" />
+                            </th>
+                            <th>Package</th>
+                            <th>Installed</th>
+                            <th>New version</th>
+                            <th>From</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var update in Updates.Updates)
+                        {
+                            <tr>
+                                <td>
+                                    <input type="checkbox" class="form-check-input" aria-label="@($"Select {update.Name}")"
+                                           checked="@selected.Contains(update.Name)"
+                                           @onchange="@(e => Toggle(update.Name, (bool)e.Value!))"
+                                           disabled="@Updates.IsInstalling" />
+                                </td>
+                                <td>
+                                    @update.Name
+                                    @if (update.IsSecurity)
+                                    {
+                                        <span class="ms-1"><StatusBadge Status="Security" Variant="danger" /></span>
+                                    }
+                                </td>
+                                <td class="text-body-secondary" style="overflow-wrap:anywhere">@(update.CurrentVersion ?? "")</td>
+                                <td style="overflow-wrap:anywhere">@update.NewVersion</td>
+                                <td class="small text-body-secondary">@update.Suites.Replace(",", ", ")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </SectionCard>
+    }
+}
+
+@code {
+    ConfirmDialog dialog = default!;
+    readonly HashSet<string> selected = [];
+    (bool Required, IReadOnlyList<string> Packages) reboot = (false, []);
+    AutomaticUpdates automatic = new(false, false, null);
+    IReadOnlyList<PackageUpdate>? lastList;
+    string? error, errorOutput;
+    bool busy, showRun;
+
+    protected override void OnInitialized()
+    {
+        Updates.Changed += OnUpdatesChanged;
+        Refresh();
+        showRun = Updates.Current?.IsRunning == true;
+    }
+
+    void Refresh()
+    {
+        reboot = Updates.RebootRequired();
+        automatic = Updates.GetAutomaticUpdates();
+        // A new list drops selections that are no longer in it
+        if (!ReferenceEquals(lastList, Updates.Updates))
+        {
+            lastList = Updates.Updates;
+            var names = lastList?.Select(x => x.Name).ToHashSet() ?? [];
+            selected.RemoveWhere(x => !names.Contains(x));
+        }
+    }
+
+    void OnUpdatesChanged()
+    {
+        _ = InvokeAsync(() =>
+        {
+            Refresh();
+            if (Updates.IsInstalling)
+                showRun = true;
+            StateHasChanged();
+        });
+    }
+
+    void Toggle(string name, bool on)
+    {
+        if (on)
+            selected.Add(name);
+        else
+            selected.Remove(name);
+    }
+
+    void SelectAll(bool on)
+    {
+        selected.Clear();
+        if (on && Updates.Updates != null)
+            selected.UnionWith(Updates.Updates.Select(x => x.Name));
+    }
+
+    void SelectSecurity()
+    {
+        selected.Clear();
+        selected.UnionWith(Updates.Updates?.Where(x => x.IsSecurity).Select(x => x.Name) ?? []);
+    }
+
+    async Task RecheckAsync()
+    {
+        await Audit.RecordActionAsync("Checked for updates", "Server");
+        _ = Updates.CheckNowAsync();
+    }
+
+    async Task InstallSelectedAsync()
+    {
+        var names = selected.ToList();
+        var confirmed = await dialog.ShowAsync(
+            title: $"Install {names.Count} update{(names.Count == 1 ? "" : "s")}?",
+            message1: "Services that use these packages may restart while they install. Packages are never removed: if an update needs that, it stops before changing anything.",
+            message2: "Do you want to proceed?");
+        if (!confirmed)
+            return;
+
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User.Identity?.Name ?? "unknown";
+        try
+        {
+            Updates.Install(names, user);
+            selected.Clear();
+            showRun = true;
+            await Audit.RecordActionAsync("Installed updates", "Server", string.Join(", ", names));
+        }
+        catch (InvalidOperationException ex)
+        {
+            error = ex.Message;
+            await Audit.RecordActionAsync("Install updates", "Server", ex.Message, succeeded: false);
+        }
+    }
+
+    async Task RestartServerAsync()
+    {
+        var confirmed = await dialog.ShowAsync(
+            title: "Restart the server?",
+            message1: "Every site, service and session stops until the server is back, usually within a few minutes. This panel goes offline too.",
+            message2: "Do you want to proceed?");
+        if (!confirmed)
+            return;
+
+        busy = true;
+        error = errorOutput = null;
+        try
+        {
+            // Recorded first: the restart may stop the panel before it could record anything after
+            await Audit.RecordActionAsync("Restarted the server", "Server");
+            await Systemd.RebootAsync();
+        }
+        catch (SystemdException ex)
+        {
+            (error, errorOutput) = (ex.Message, ex.Output);
+            await Audit.RecordActionAsync("Restart the server", "Server", ex.Message, succeeded: false);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Restarting the server failed");
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    public void Dispose() => Updates.Changed -= OnUpdatesChanged;
+}

@@ -65,7 +65,7 @@ namespace IIGO.Linux.Backends
         /// Inside double quotes systemd reads a backslash before \ " ` and $ as an escape, as a shell does. Escaping
         /// all four keeps the value literal, whichever of them systemd would otherwise act on.
         /// </summary>
-        static string Quote(string value)
+        internal static string Quote(string value)
         {
             var text = new StringBuilder(value.Length + 8);
             foreach (var c in value)
@@ -81,7 +81,7 @@ namespace IIGO.Linux.Backends
         /// The command as systemd should run it: % starts a systemd specifier and $ a variable, so both are doubled
         /// to mean themselves
         /// </summary>
-        static string Command(string? command)
+        internal static string Command(string? command)
         {
             if (string.IsNullOrEmpty(command) || !command.StartsWith('/') || command.Any(char.IsControl) || command.EndsWith('\\'))
                 throw new InvalidOperationException("The command wasn't checked before writing.");
@@ -89,7 +89,7 @@ namespace IIGO.Linux.Backends
         }
 
         /// <summary>Re-checks a value on its own line: no line breaks, so it can't add settings</summary>
-        static string Safe(string? value)
+        internal static string Safe(string? value)
         {
             if (string.IsNullOrEmpty(value) || value.Any(char.IsControl) || value.Contains('%') || value.EndsWith('\\'))
                 throw new InvalidOperationException($"The value '{value}' wasn't checked before writing.");
@@ -152,7 +152,7 @@ namespace IIGO.Linux.Backends
             return text.ToString();
         }
 
-        static string Safe(string? value)
+        internal static string Safe(string? value)
         {
             if (string.IsNullOrEmpty(value) || value.Any(x => char.IsControl(x) || x is ';' or '=' or '[' or ']' or '"' or ' '))
                 throw new InvalidOperationException($"The value '{value}' wasn't checked before writing.");

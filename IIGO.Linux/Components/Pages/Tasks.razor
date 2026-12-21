@@ -1,0 +1,243 @@
+@page "/tasks"
+@using IIGO.Linux.Tasks
+@inject TaskService TaskService
+@inject IAuthorizationService AuthorizationService
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject AuditLogService Audit
+@attribute [Authorize(Policy = Feature.ViewScheduledTasks)]
+@rendermode InteractiveServer
+
+<PageTitle>Scheduled Tasks</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+
+<PageHeader Title="Scheduled Tasks" Subtitle="Commands the server runs on a schedule, as systemd timers.">
+    <Actions>
+        @if (canEdit && TaskService.Problem == null)
+        {
+            <a href="/tasks/new" class="btn btn-primary"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add Task</a>
+        }
+        <button @onclick="LoadAsync" disabled="@busy" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+    </Actions>
+</PageHeader>
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (TaskService.Problem is string problem)
+{
+    <div class="alert alert-warning">@problem</div>
+}
+
+@if (tasks == null)
+{
+    <LoadingState />
+}
+else
+{
+    <SectionCard Title="Panel tasks" Flush="true" Class="mb-3">
+        @if (tasks.Count == 0)
+        {
+            <EmptyState Icon="bi-calendar-check" Title="No tasks yet" Message="@(canEdit ? "Add one to run a command on a schedule." : "Tasks added in the panel are listed here.")" />
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="table table-hover align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Schedule</th>
+                            <th>State</th>
+                            <th>Next run</th>
+                            <th>Last run</th>
+                            @if (canEdit)
+                            {
+                                <th class="text-end">Actions</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var task in tasks)
+                        {
+                            var status = statuses.GetValueOrDefault(task.Name);
+                            <tr>
+                                <td>
+                                    <a href="/tasks/@task.Id">@task.Name</a>
+                                    @if (task.Settings.Description != null)
+                                    {
+                                        <div class="small text-body-secondary">@task.Settings.Description</div>
+                                    }
+                                </td>
+                                <td>@TaskSchedule.Describe(task.Settings)</td>
+                                <td><StatusBadge Status="@(status?.State ?? (task.Enabled ? "Scheduled" : "Off"))" Variant="@StateVariant(status)" /></td>
+                                <td class="text-nowrap">@Time(status?.NextRun)</td>
+                                <td class="text-nowrap">
+                                    @Time(status?.LastRun)
+                                    @if (status?.LastResult is string result)
+                                    {
+                                        <span class="ms-1"><StatusBadge Status="@result" Variant="@(result == "Succeeded" ? "success" : "danger")" /></span>
+                                    }
+                                </td>
+                                @if (canEdit)
+                                {
+                                    <td class="text-end">
+                                        <div class="row-actions">
+                                            @if (status?.IsRunning == true)
+                                            {
+                                                <button class="btn btn-sm btn-outline-danger" disabled="@busy" @onclick="@(() => StopAsync(task))"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
+                                            }
+                                            else
+                                            {
+                                                <button class="btn btn-sm btn-outline-secondary" disabled="@(busy || TaskService.Problem != null)" @onclick="@(() => RunAsync(task))"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Run now</button>
+                                            }
+                                        </div>
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </SectionCard>
+
+    <SectionCard Title="Other timers" Subtitle="Set up by the server and its packages. Listed only; change them on the server." Flush="true" Class="mb-3">
+        @if (timers.Count == 0)
+        {
+            <EmptyState Icon="bi-clock" Title="None" />
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="table table-sm align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th>Timer</th>
+                            <th>Starts</th>
+                            <th>Schedule</th>
+                            <th>Next run</th>
+                            <th>Last run</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var timer in timers)
+                        {
+                            <tr class="@(timer.Active ? "" : "text-body-secondary")">
+                                <td>
+                                    @timer.Name
+                                    <div class="small text-body-secondary">@timer.Description</div>
+                                </td>
+                                <td><a href="/services/@timer.Activates.Replace(".service", "")">@timer.Activates</a></td>
+                                <td class="small font-monospace" style="overflow-wrap:anywhere">@timer.Schedule</td>
+                                <td class="text-nowrap">@(timer.Active ? Time(timer.NextRun) : "Off")</td>
+                                <td class="text-nowrap">@Time(timer.LastRun)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </SectionCard>
+
+    <SectionCard Title="cron jobs" Subtitle="From /etc/crontab, /etc/cron.d, users' crontabs and the cron.daily-style folders. Listed only." Flush="true">
+        @if (cron.Count == 0)
+        {
+            <EmptyState Icon="bi-clock-history" Title="None" />
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="table table-sm align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th>Schedule</th>
+                            <th>User</th>
+                            <th>Command</th>
+                            <th>From</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var entry in cron)
+                        {
+                            <tr>
+                                <td class="font-monospace small text-nowrap">@entry.Schedule</td>
+                                <td>@entry.User</td>
+                                <td class="font-monospace small" style="overflow-wrap:anywhere">@entry.Command</td>
+                                <td class="small text-body-secondary">@entry.Source</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </SectionCard>
+}
+
+@code {
+    List<ManagedTask>? tasks;
+    Dictionary<string, TaskRunStatus> statuses = [];
+    List<ServerTimer> timers = [];
+    List<CronEntry> cron = [];
+    List<ToastMessage> messages = [];
+    string? error, errorOutput;
+    bool canEdit, busy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditScheduledTasks)).Succeeded;
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        busy = true;
+        try
+        {
+            tasks = await TaskService.ListAsync();
+            statuses = await TaskService.GetStatusesAsync(tasks);
+            timers = await TaskService.ListServerTimersAsync();
+            cron = TaskService.ListCronEntries();
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    static string Time(DateTime? time) => time?.ToLocalTime().ToString("g") ?? "—";
+
+    static string StateVariant(TaskRunStatus? status) => status?.State switch
+    {
+        "Running" => "primary",
+        "Scheduled" => "success",
+        _ => "secondary",
+    };
+
+    async Task RunAsync(ManagedTask task)
+    {
+        busy = true;
+        var result = await TaskService.RunNowAsync(task);
+        await Audit.RecordActionAsync("Ran scheduled task", $"Task {task.Name} ({task.Id})", result.Succeeded ? null : result.Message, result.Succeeded);
+        await Finish(result);
+    }
+
+    async Task StopAsync(ManagedTask task)
+    {
+        busy = true;
+        var result = await TaskService.StopAsync(task);
+        await Audit.RecordActionAsync("Stopped scheduled task", $"Task {task.Name} ({task.Id})", result.Succeeded ? null : result.Message, result.Succeeded);
+        await Finish(result);
+    }
+
+    async Task Finish(TaskResult result)
+    {
+        if (result.Succeeded)
+            messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = result.Message });
+        else
+            (error, errorOutput) = (result.Message, result.Output);
+        // A run that ends at once is already over by the time the list is read again
+        await Task.Delay(500);
+        await LoadAsync();
+    }
+}

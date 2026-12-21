@@ -3,6 +3,7 @@ using IIGO.Linux.Backends;
 using IIGO.Linux.Certificates;
 using IIGO.Linux.Config;
 using IIGO.Linux.Hosting;
+using IIGO.Linux.Server;
 using IIGO.Linux.Services;
 using IIGO.Linux.Sites;
 using IIGO.Linux.WebServers;
@@ -34,6 +35,18 @@ namespace IIGO.Linux
             IigoCore.AddIigoCore(builder, LinuxEdition.Options);
 
             builder.Services.AddSingleton<SystemInfo>();
+            // System pages: status, processes, services, firewall and updates
+            builder.Services.AddSingleton<ProcStats>();
+            builder.Services.AddSingleton<SystemdServices>();
+            builder.Services.AddOptions<ServerOptions>()
+                .Bind(builder.Configuration.GetSection(ServerOptions.Section))
+                .Configure<IigoCore.CoreDatabase>((options, database) =>
+                    options.UpgradeLogFile ??= Path.Combine(Path.GetDirectoryName(database.DataSource) ?? "/var/lib/iigo-panel", "apt-upgrade.log"));
+            builder.Services.AddSingleton<UfwFirewall>();
+            // Singleton so an install keeps running, and its output stays visible, after the page is closed
+            builder.Services.AddSingleton<AptUpdateService>();
+            builder.Services.AddHostedService(sp => sp.GetRequiredService<AptUpdateService>());
+            builder.Services.AddSingleton<IIGO.Linux.Tasks.TaskService>();
             builder.Services.AddSingleton<ICommandRunner, CommandRunner>();
 
             // The Linux tables, in the same database file as the shared ones

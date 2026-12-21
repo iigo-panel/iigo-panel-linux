@@ -1,0 +1,211 @@
+@page "/status"
+@inject ProcStats Proc
+@attribute [Authorize(Policy = Feature.ViewSystemStatus)]
+@rendermode InteractiveServer
+@implements IDisposable
+
+<PageTitle>System Status</PageTitle>
+
+<PageHeader Title="System Status" Subtitle="Live view, refreshed every second." />
+
+<div class="row g-3 mb-3">
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-memory" aria-hidden="true"></i> Memory in use</div>
+                <div class="stat-value">@(memory is { } m ? $"{m.UsedPercent:0.0}%" : "–")</div>
+                <div class="stat-meta">@(memory is { } m2 ? $"{Bytes(m2.Available)} available of {Bytes(m2.Total)}" : "Can't read /proc/meminfo.")</div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-cpu" aria-hidden="true"></i> CPU usage</div>
+                <div class="stat-value">@(cpu is { } c ? $"{c:0.0}%" : "–")</div>
+                <div class="stat-meta">
+                    @if (load is { } l)
+                    {
+                        <span title="The average number of processes running or waiting, over 1, 5 and 15 minutes">Load @l.OneMinute.ToString("0.00"), @l.FiveMinutes.ToString("0.00"), @l.FifteenMinutes.ToString("0.00") on @Environment.ProcessorCount CPUs</span>
+                    }
+                </div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-list-task" aria-hidden="true"></i> Processes</div>
+                <div class="stat-value"><a href="/processes">@processes</a></div>
+            </div>
+        </div>
+    </div>
+    <div class="col-sm-6 col-xl-3">
+        <div class="card stat-card h-100">
+            <div class="card-body">
+                <div class="stat-label"><i class="bi bi-clock-history" aria-hidden="true"></i> Up time</div>
+                <div class="stat-value">@(uptime is { } u ? u.ToString("d\\:hh\\:mm\\:ss") : "–")</div>
+                <div class="stat-meta">days:hours:minutes:seconds</div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="row g-3">
+    <div class="col-xl-4">
+        <SectionCard Title="Memory" Class="h-100">
+            @if (memory is { } mem)
+            {
+                <dl class="kv-list">
+                    <dt>Total</dt>
+                    <dd>@Bytes(mem.Total)</dd>
+                    <dt>In use</dt>
+                    <dd>@Bytes(mem.Used) (@mem.UsedPercent.ToString("0.0")%)</dd>
+                    <dt title="What programs can use without swapping: free memory plus cache Linux can let go of">Available</dt>
+                    <dd>@Bytes(mem.Available)</dd>
+                    <dt>Free</dt>
+                    <dd>@Bytes(mem.Free)</dd>
+                    <dt title="Files Linux keeps in memory to read them faster. Given back when programs need it.">Buffers and cache</dt>
+                    <dd>@Bytes(mem.Buffers + mem.Cached)</dd>
+                    <dt>Swap</dt>
+                    <dd>@(mem.SwapTotal == 0 ? "None" : $"{Bytes(mem.SwapUsed)} used of {Bytes(mem.SwapTotal)} ({mem.SwapUsedPercent:0.0}%)")</dd>
+                </dl>
+            }
+            else
+            {
+                <p class="text-body-secondary mb-0">Can't read /proc/meminfo.</p>
+            }
+        </SectionCard>
+    </div>
+    <div class="col-xl-8">
+        <SectionCard Title="Disks" Subtitle="Mounted file systems" Class="h-100">
+            @if (mounts.Count == 0)
+            {
+                <p class="text-body-secondary mb-0">No disks found in /proc/mounts.</p>
+            }
+            @foreach (var disk in mounts)
+            {
+                var usedPercent = (int)Math.Round(disk.UsedPercent);
+                <div class="mb-3">
+                    <div class="d-flex justify-content-between align-items-baseline gap-2 mb-1">
+                        <span class="fw-semibold"><i class="bi bi-hdd me-1" aria-hidden="true"></i>@disk.Mount <span class="small text-body-secondary fw-normal">@disk.Device, @disk.Type</span></span>
+                        <span class="small text-body-secondary tabular-nums">@Bytes(disk.Used) used of @Bytes(disk.Total)</span>
+                    </div>
+                    <div class="progress" role="progressbar" aria-label="@disk.Mount used space" aria-valuenow="@usedPercent" aria-valuemin="0" aria-valuemax="100">
+                        <div class="progress-bar @(usedPercent >= 90 ? "bg-danger" : usedPercent >= 80 ? "bg-warning" : "")" style="width: @(usedPercent)%"></div>
+                    </div>
+                    <div class="small text-body-secondary tabular-nums mt-1">@Bytes(disk.Free) free (@((100 - disk.UsedPercent).ToString("0.##"))%)</div>
+                </div>
+            }
+        </SectionCard>
+    </div>
+</div>
+
+<SectionCard Title="Network interfaces" Flush="true" Class="mt-3">
+    <div class="table-responsive">
+        <table class="table table-hover align-middle iigo-table">
+            <thead>
+                <tr>
+                    <th>Interface</th>
+                    <th>Addresses</th>
+                    <th class="text-end">Sent</th>
+                    <th class="text-end">Received</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var nic in network)
+                {
+                    var (sent, received) = rates.GetValueOrDefault(nic.Name);
+                    <tr>
+                        <td>@nic.Name</td>
+                        <td>
+                            @foreach (var address in addresses.GetValueOrDefault(nic.Name) ?? [])
+                            {
+                                <div class="font-monospace small">@address</div>
+                            }
+                        </td>
+                        <td class="text-end tabular-nums">
+                            <div>@((sent / 1024).ToString("N2")) KBps</div>
+                            <span class="small text-body-secondary">@((sent * 8 / 1024).ToString("N2")) kbps</span>
+                        </td>
+                        <td class="text-end tabular-nums">
+                            <div>@((received / 1024).ToString("N2")) KBps</div>
+                            <span class="small text-body-secondary">@((received * 8 / 1024).ToString("N2")) kbps</span>
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</SectionCard>
+
+@code {
+    System.Threading.Timer? refresh;
+    MemoryDetails? memory;
+    double? cpu;
+    LoadAverage? load;
+    TimeSpan? uptime;
+    int processes;
+    IReadOnlyList<MountUsage> mounts = [];
+    IReadOnlyList<NetworkCounters> network = [];
+    Dictionary<string, List<string>> addresses = [];
+    Dictionary<string, (double Sent, double Received)> rates = [];
+    CpuTimes? lastCpu;
+    Dictionary<string, NetworkCounters> lastNetwork = [];
+    DateTime lastRead;
+    int reads;
+
+    protected override void OnInitialized()
+    {
+        Read();
+        refresh = new System.Threading.Timer(_ => InvokeAsync(() => { Read(); StateHasChanged(); }), null, 1000, 1000);
+    }
+
+    void Read()
+    {
+        var now = DateTime.UtcNow;
+        var elapsed = (now - lastRead).TotalSeconds;
+
+        var cpuNow = Proc.ReadCpu();
+        cpu = CpuTimes.Percent(lastCpu, cpuNow) ?? cpu;
+        lastCpu = cpuNow;
+
+        memory = Proc.ReadMemory();
+        load = Proc.ReadLoad();
+        uptime = Proc.ReadUptime();
+        processes = Proc.CountProcesses();
+
+        network = Proc.ReadNetwork();
+        if (lastNetwork.Count > 0 && elapsed > 0)
+        {
+            rates = network.Where(x => lastNetwork.ContainsKey(x.Name)).ToDictionary(
+                x => x.Name,
+                x => (Math.Max(0, x.Sent - lastNetwork[x.Name].Sent) / elapsed, Math.Max(0, x.Received - lastNetwork[x.Name].Received) / elapsed));
+        }
+        lastNetwork = network.ToDictionary(x => x.Name);
+
+        // Disks and addresses change rarely; read them every 10 seconds
+        if (reads++ % 10 == 0)
+        {
+            mounts = Proc.ReadMounts();
+            addresses = Proc.ReadAddresses();
+        }
+        lastRead = now;
+    }
+
+    public void Dispose() => refresh?.Dispose();
+
+    // Picks the largest unit that keeps the value at 1 or more
+    static string Bytes(long bytes)
+    {
+        string[] units = ["B", "KB", "MB", "GB", "TB", "PB"];
+        double value = bytes;
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+        return $"{value.ToString(unit == 0 ? "N0" : "#,##0.##")} {units[unit]}";
+    }
+}

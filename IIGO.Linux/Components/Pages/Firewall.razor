@@ -1,0 +1,431 @@
+@page "/firewall"
+@inject UfwFirewall FirewallService
+@inject IAuthorizationService AuthorizationService
+@inject AuthenticationStateProvider AuthenticationStateProvider
+@inject ILogger<Firewall> Logger
+@inject AuditLogService Audit
+@attribute [Authorize(Policy = Feature.ViewFirewallRules)]
+@rendermode InteractiveServer
+
+<PageTitle>Firewall</PageTitle>
+
+<Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
+<ConfirmDialog @ref="dialog" />
+
+<PageHeader Title="Firewall" Subtitle="ufw rules. Each rule covers IPv4 and IPv6 unless its addresses say otherwise.">
+    <Actions>
+        @if (canEdit && status is { Installed: true })
+        {
+            <button @onclick="AddRule" disabled="@busy" class="btn btn-primary"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add Rule</button>
+        }
+        <button @onclick="LoadAsync" disabled="@busy" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+    </Actions>
+</PageHeader>
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (status == null)
+{
+    <LoadingState />
+}
+else if (!status.Installed)
+{
+    <SectionCard>
+        @if (status.OtherFirewall == "firewalld")
+        {
+            <EmptyState Icon="bi-shield-lock" Title="This server uses firewalld" Message="The panel manages ufw for now. firewalld support comes with RHEL support." />
+        }
+        else
+        {
+            <EmptyState Icon="bi-shield-lock" Title="ufw isn't installed" Message="Install it with: sudo apt install ufw" />
+        }
+    </SectionCard>
+}
+else
+{
+    <SectionCard Title="Firewall" Class="mb-3">
+        <Actions>
+            @if (isAdmin)
+            {
+                @if (status.Active)
+                {
+                    <button @onclick="TurnOffAsync" disabled="@busy" class="btn btn-sm btn-outline-danger"><i class="bi bi-shield-slash me-1" aria-hidden="true"></i>Turn off</button>
+                }
+                else
+                {
+                    <button @onclick="TurnOnAsync" disabled="@busy" class="btn btn-sm btn-outline-success"><i class="bi bi-shield-check me-1" aria-hidden="true"></i>Turn on</button>
+                }
+            }
+        </Actions>
+        <ChildContent>
+            <dl class="row mb-0">
+                <dt class="col-sm-3">Status</dt>
+                <dd class="col-sm-9"><StatusBadge Status="@(status.Active ? "On" : "Off")" Variant="@(status.Active ? "success" : "warning")" /></dd>
+                <dt class="col-sm-3">Incoming</dt>
+                <dd class="col-sm-9">@Policy(status.DefaultIncoming) unless a rule allows it</dd>
+                <dt class="col-sm-3">Outgoing</dt>
+                <dd class="col-sm-9">@Policy(status.DefaultOutgoing) unless a rule says otherwise</dd>
+            </dl>
+            @if (!status.Active)
+            {
+                <p class="small text-body-secondary mt-3 mb-0">The firewall is off, so these rules aren't applied yet. They take effect when it's turned on.</p>
+            }
+            @if (missing.Count > 0)
+            {
+                <div class="alert alert-warning small mt-3 mb-0" role="alert">
+                    <i class="bi bi-exclamation-triangle me-1" aria-hidden="true"></i>No rule lets in @string.Join(" or ", missing.Select(x => x.Name)).
+                    @(status.Active ? "People may already be cut off." : "Turning the firewall on would block them.")
+                    @if (canEdit)
+                    {
+                        <button @onclick="AddAccessRulesAsync" disabled="@busy" class="btn btn-sm btn-warning ms-2">Add these rules</button>
+                    }
+                </div>
+            }
+        </ChildContent>
+    </SectionCard>
+
+    <SectionCard Flush="true">
+        <div class="d-flex flex-wrap align-items-center gap-2 p-3 border-bottom">
+            <div class="input-group mw-input">
+                <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+                <input type="search" class="form-control" placeholder="Filter rules" aria-label="Filter rules"
+                       @bind="filter" @bind:event="oninput" />
+            </div>
+            <span class="text-body-secondary small">@FilteredRules.Count() of @rules.Count rules</span>
+        </div>
+        @if (rules.Count == 0)
+        {
+            <EmptyState Icon="bi-shield" Title="No rules" Message="@(status.Active ? "Only the defaults above apply." : "Add rules before turning the firewall on.")" />
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="table table-hover align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th>Name</th>
+                            <th>Action</th>
+                            <th>Direction</th>
+                            <th>Protocol</th>
+                            <th>Ports</th>
+                            <th>From</th>
+                            <th>To</th>
+                            @if (canEdit)
+                            {
+                                <th class="text-end">Actions</th>
+                            }
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var rule in FilteredRules)
+                        {
+                            <tr>
+                                <td style="overflow-wrap:anywhere">
+                                    @rule.Name
+                                    @if (rule.Comment.Length > 0)
+                                    {
+                                        <div class="small text-body-secondary font-monospace">@rule.Rule</div>
+                                    }
+                                </td>
+                                <td><StatusBadge Status="@Capitalize(rule.Action)" Variant="@(rule.Action is "allow" or "limit" ? "success" : "danger")" /></td>
+                                <td>@(rule.Route ? "Routed" : rule.Direction == "in" ? "In" : "Out")@(rule.Interface == null ? "" : $" on {rule.Interface}")</td>
+                                <td>@(rule.App != null ? "App" : rule.Protocol == "any" ? "Any" : rule.Protocol.ToUpperInvariant())</td>
+                                <td><div class="cell-truncate" title="@Ports(rule)">@Ports(rule)</div></td>
+                                <td>@Address(rule.From)@(rule.FromPort.Length > 0 && rule.FromPort != "app" ? $" port {rule.FromPort}" : "")</td>
+                                <td>@Address(rule.To)</td>
+                                @if (canEdit)
+                                {
+                                    <td class="text-end">
+                                        <div class="row-actions">
+                                            @if (rule.Editable)
+                                            {
+                                                <button @onclick="@(() => EditRule(rule))" disabled="@busy" class="btn btn-sm btn-outline-secondary"><i class="bi bi-pencil me-1" aria-hidden="true"></i>Edit</button>
+                                            }
+                                            <button @onclick="@(() => DeleteRuleAsync(rule))" disabled="@busy" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+                                        </div>
+                                    </td>
+                                }
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </SectionCard>
+
+    @if (canEdit)
+    {
+        <Modal @ref="ruleModal" Title="@(editingRule == null ? "Add Rule" : "Edit Rule")" Size="ModalSize.Large">
+            <BodyTemplate>
+                <EditForm Model="ruleForm" OnSubmit="SaveRuleAsync">
+                    @if (modalError != null)
+                    {
+                        <div class="alert alert-danger">@modalError</div>
+                    }
+                    <div class="form-floating mb-1">
+                        <InputText class="form-control" @bind-Value="ruleForm.Name" id="ruleName" placeholder="Name" />
+                        <label for="ruleName">Name (optional)</label>
+                    </div>
+                    <div class="form-text mb-3">Saved as the rule's comment.</div>
+                    <div class="row g-2 mb-3">
+                        <div class="col-md-4">
+                            <div class="form-floating">
+                                <InputSelect class="form-select" @bind-Value="ruleForm.Action" id="ruleAction">
+                                    <option value="allow">Allow</option>
+                                    <option value="deny">Deny (drop quietly)</option>
+                                    <option value="reject">Reject (answer with an error)</option>
+                                    <option value="limit">Limit (allow, but slow down repeat connections)</option>
+                                </InputSelect>
+                                <label for="ruleAction">Action</label>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="form-floating">
+                                <InputSelect class="form-select" @bind-Value="ruleForm.Direction" id="ruleDirection">
+                                    <option value="in">In</option>
+                                    <option value="out">Out</option>
+                                </InputSelect>
+                                <label for="ruleDirection">Direction</label>
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <div class="form-floating">
+                                <InputSelect class="form-select" @bind-Value="ruleForm.Protocol" id="ruleProtocol">
+                                    <option value="tcp">TCP</option>
+                                    <option value="udp">UDP</option>
+                                    <option value="any">Any</option>
+                                </InputSelect>
+                                <label for="ruleProtocol">Protocol</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-floating mb-1">
+                        <InputText class="form-control" @bind-Value="ruleForm.Ports" id="rulePorts" placeholder="Ports" />
+                        <label for="rulePorts">Ports</label>
+                    </div>
+                    <div class="form-text mb-3">Blank for every port. One port, a list such as 80,443, or a range such as 6000:6007.</div>
+                    <div class="row g-2 mb-1">
+                        <div class="col-md-6">
+                            <div class="form-floating">
+                                <InputText class="form-control" @bind-Value="ruleForm.From" id="ruleFrom" placeholder="From" />
+                                <label for="ruleFrom">From</label>
+                            </div>
+                        </div>
+                        <div class="col-md-6">
+                            <div class="form-floating">
+                                <InputText class="form-control" @bind-Value="ruleForm.To" id="ruleTo" placeholder="To" />
+                                <label for="ruleTo">To</label>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="form-text mb-3">"any", or an address or network such as 203.0.113.5 or 10.0.0.0/8. For incoming rules, From is the visitor and To is this server.</div>
+                    <div class="form-floating mb-1">
+                        <InputText class="form-control" @bind-Value="ruleForm.Interface" id="ruleInterface" placeholder="Interface" />
+                        <label for="ruleInterface">Network interface (optional)</label>
+                    </div>
+                    <div class="form-text mb-3">Blank for every interface. Such as eth0.</div>
+                    <div class="d-flex justify-content-end gap-2 mt-3">
+                        <button type="button" @onclick="@(() => ruleModal.HideAsync())" class="btn btn-outline-secondary">Cancel</button>
+                        <button type="submit" disabled="@busy" class="btn btn-primary">Save</button>
+                    </div>
+                </EditForm>
+            </BodyTemplate>
+        </Modal>
+    }
+}
+
+@code {
+    ConfirmDialog dialog = default!;
+    Modal ruleModal = default!;
+    FirewallStatus? status;
+    List<FirewallRule> rules = [];
+    List<(string Name, int Port, string? App)> missing = [];
+    FirewallRuleModel ruleForm = new();
+    FirewallRule? editingRule;
+    List<ToastMessage> messages = [];
+    string filter = "";
+    string? error, errorOutput, modalError;
+    bool canEdit, isAdmin, busy;
+
+    IEnumerable<FirewallRule> FilteredRules
+    {
+        get
+        {
+            var terms = filter.ToLowerInvariant().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return rules.Where(rule => terms.All(rule.SearchText.Contains));
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
+        isAdmin = user.IsInRole("Administrator");
+        canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditFirewallRules)).Succeeded;
+        await LoadAsync();
+    }
+
+    async Task LoadAsync()
+    {
+        try
+        {
+            status = await FirewallService.GetStatusAsync();
+            rules = status.Installed ? await FirewallService.GetRulesAsync() : [];
+            missing = status.Installed ? [.. FirewallService.AccessPorts().Where(x => !rules.Any(r => r.AllowsIncomingTcp(x.Port, x.App)))] : [];
+        }
+        catch (FirewallException ex)
+        {
+            (error, errorOutput) = (ex.Message, ex.Output);
+            status ??= new FirewallStatus(true, false, "", "", "", null);
+        }
+    }
+
+    static string Capitalize(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
+
+    static string Policy(string policy) => policy switch
+    {
+        "deny" => "Dropped",
+        "reject" => "Refused",
+        "allow" => "Allowed",
+        "" => "Unknown",
+        _ => policy,
+    };
+
+    static string Address(string address) => address == "any" ? "Anywhere" : address;
+
+    static string Ports(FirewallRule rule) => rule.App ?? (rule.Ports.Length == 0 ? "All" : rule.Ports.Replace(",", ", "));
+
+    async Task AddRule()
+    {
+        editingRule = null;
+        ruleForm = new FirewallRuleModel();
+        modalError = null;
+        await ruleModal.ShowAsync();
+    }
+
+    async Task EditRule(FirewallRule rule)
+    {
+        editingRule = rule;
+        ruleForm = FirewallRuleModel.Of(rule);
+        modalError = null;
+        await ruleModal.ShowAsync();
+    }
+
+    async Task SaveRuleAsync()
+    {
+        if (!canEdit)
+            return;
+        var problems = UfwFirewall.Validate(ruleForm);
+        if (problems.Count > 0)
+        {
+            modalError = string.Join(" ", problems.Values.Distinct());
+            return;
+        }
+
+        busy = true;
+        var arguments = UfwFirewall.Join(UfwFirewall.BuildArguments(ruleForm));
+        var target = $"Firewall rule {ruleForm.Name.Trim()}".Trim();
+        try
+        {
+            if (editingRule == null)
+            {
+                await FirewallService.AddRuleAsync(ruleForm);
+                await Audit.RecordActionAsync("Added firewall rule", target, $"ufw {arguments}");
+            }
+            else
+            {
+                await FirewallService.UpdateRuleAsync(editingRule, ruleForm);
+                await Audit.RecordActionAsync("Changed firewall rule", target, $"ufw {editingRule.Spec} is now ufw {arguments}");
+            }
+            await ruleModal.HideAsync();
+            Toast("Rule saved.");
+        }
+        catch (FirewallException ex)
+        {
+            await Audit.RecordActionAsync(editingRule == null ? "Add firewall rule" : "Change firewall rule", target, $"{ex.Message} {ex.Output}".Trim(), succeeded: false);
+            modalError = ex.Output is { Length: > 0 } output ? $"{ex.Message} {output}" : ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+        await LoadAsync();
+    }
+
+    async Task DeleteRuleAsync(FirewallRule rule)
+    {
+        if (!canEdit)
+            return;
+        // The access ports only this rule lets in
+        List<(string Name, int Port, string? App)> lost = status!.Active
+            ? [.. FirewallService.AccessPorts().Where(x => rule.AllowsIncomingTcp(x.Port, x.App) && !rules.Any(r => r != rule && r.AllowsIncomingTcp(x.Port, x.App)))]
+            : [];
+        var confirmed = await dialog.ShowAsync(
+            title: "Delete this rule?",
+            message1: lost.Count > 0
+                ? $"It's the only rule that lets in {string.Join(" and ", lost.Select(x => x.Name))}. Deleting it can cut off your access, including to this panel."
+                : $"ufw {rule.Spec}",
+            message2: "Do you want to proceed?");
+        if (confirmed)
+            await RunAsync("Deleted firewall rule", $"Firewall rule {rule.Name}", () => FirewallService.DeleteRuleAsync(rule), "Rule deleted.", $"ufw {rule.Spec}");
+    }
+
+    async Task AddAccessRulesAsync()
+    {
+        if (canEdit)
+            await RunAsync("Added firewall rules", "Firewall", () => FirewallService.AddAccessRulesAsync(), "Rules added.", string.Join(", ", missing.Select(x => x.Name)));
+    }
+
+    async Task TurnOnAsync()
+    {
+        if (!isAdmin)
+            return;
+        var confirmed = await dialog.ShowAsync(
+            title: "Turn the firewall on?",
+            message1: "Incoming connections that no rule allows are blocked from now on, and after each restart.",
+            message2: "Do you want to proceed?");
+        if (confirmed)
+            await RunAsync("Turned on the firewall", "Firewall", () => FirewallService.SetActiveAsync(true), "The firewall is on.");
+    }
+
+    async Task TurnOffAsync()
+    {
+        if (!isAdmin)
+            return;
+        var confirmed = await dialog.ShowAsync(
+            title: "Turn the firewall off?",
+            message1: "Every port on this server becomes reachable, whatever the rules say.",
+            message2: "Do you want to proceed?");
+        if (confirmed)
+            await RunAsync("Turned off the firewall", "Firewall", () => FirewallService.SetActiveAsync(false), "The firewall is off.");
+    }
+
+    async Task RunAsync(string action, string target, Func<Task> work, string done, string? details = null)
+    {
+        busy = true;
+        error = errorOutput = null;
+        try
+        {
+            await work();
+            await Audit.RecordActionAsync(action, target, details);
+            Toast(done);
+        }
+        catch (FirewallException ex)
+        {
+            await Audit.RecordActionAsync(action, target, $"{ex.Message} {ex.Output}".Trim(), succeeded: false);
+            (error, errorOutput) = (ex.Message, ex.Output);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "{Action} failed", action);
+            await Audit.RecordFailedActionAsync(action, target, ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+        await LoadAsync();
+    }
+
+    void Toast(string message) => messages.Add(new ToastMessage { Type = ToastType.Success, Title = "Done", HelpText = $"{DateTime.Now}", Message = message });
+}
