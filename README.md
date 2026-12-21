@@ -30,7 +30,9 @@ To uninstall, `sudo apt remove iigo-panel` removes the program and keeps the set
 
 ## Building
 
-You need the .NET 10 SDK and the iigo-panel source, which holds IIGO.Core. The build looks for it in this order:
+You need the .NET 10 SDK or later, and the iigo-panel source, which holds IIGO.Core. It comes as a submodule: clone with `git clone --recurse-submodules`, or run `git submodule update --init` in a clone you have.
+
+The solution, `IIGO.Linux.slnx`, uses the submodule. A project build looks for IIGO.Core in this order:
 
 1. `-p:IIGOPanelDir=<path>` on the command line.
 2. The `iigo-panel` submodule in this folder.
