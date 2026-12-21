@@ -1,0 +1,3 @@
+[submodule "iigo-panel"]
+	path = iigo-panel
+	url = https://github.com/iigo-panel/iigo-panel.git
