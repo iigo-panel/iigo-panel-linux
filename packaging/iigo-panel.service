@@ -17,7 +17,9 @@ Environment=ASPNETCORE_ENVIRONMENT=Production
 # Runs as root, like the Windows edition runs as LocalSystem: it manages web server configuration, services and
 # the firewall. Files it creates are readable only by root, since the data folder holds the keys that protect
 # stored secrets and sign-in cookies.
-User=root
+# Root is the default. Don't write User=root: together with NoNewPrivileges and LockPersonality below, it makes
+# systemd take away CAP_SETUID, and apt then can't switch to its own account to download package lists.
+Environment=HOME=/root
 UMask=0077
 StateDirectory=iigo-panel
 StateDirectoryMode=0700

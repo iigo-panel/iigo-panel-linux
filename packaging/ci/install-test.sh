@@ -47,6 +47,9 @@ iigo-panel config show
 if [ $systemd -eq 1 ]; then
     systemctl is-enabled iigo-panel || die "the service isn't enabled"
     systemctl is-active iigo-panel || die "the service didn't start"
+    # apt switches to its own account to download, so what the panel runs needs CAP_SETUID (bit 7)
+    caps=$(awk '/^CapEff:/ { print $2 }' "/proc/$(systemctl show iigo-panel -p MainPID --value)/status")
+    (( 0x$caps & 0x80 )) || die "the service runs without CAP_SETUID, so apt-get update fails in the panel"
 fi
 
 step "HTTPS"
