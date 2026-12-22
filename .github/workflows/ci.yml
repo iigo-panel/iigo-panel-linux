@@ -89,16 +89,19 @@ jobs:
       - name: Version
         id: version
         run: |
+          # Don't pass -p:Version to the build: it would replace IIGO.Core's version too, which plugins check
+          version=$(sed -n 's#.*<Version>\(.*\)</Version>.*#\1#p' IIGO.Linux/IIGO.Linux.csproj)
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            version=${GITHUB_REF_NAME#v}
-            echo "msbuild=-p:Version=$version" >> "$GITHUB_OUTPUT"
+            if [ "$version" != "${GITHUB_REF_NAME#v}" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME does not match <Version> $version in IIGO.Linux.csproj"
+              exit 1
+            fi
           else
-            base=$(sed -n 's#.*<Version>\(.*\)</Version>.*#\1#p' IIGO.Linux/IIGO.Linux.csproj)
-            version="$base~ci.$GITHUB_RUN_NUMBER"
+            version="$version~ci.$GITHUB_RUN_NUMBER"
           fi
           # Debian sorts ~ before the release, so 0.2.0~beta1 comes before 0.2.0, as 0.2.0-beta1 does for .NET
           echo "deb=${version//-/\~}" >> "$GITHUB_OUTPUT"
-      - run: dotnet publish IIGO.Linux -c Release -r ${{ matrix.rid }} --self-contained -o publish ${{ steps.version.outputs.msbuild }}
+      - run: dotnet publish IIGO.Linux -c Release -r ${{ matrix.rid }} --self-contained -o publish
       - run: bash packaging/build-deb.sh publish "${{ steps.version.outputs.deb }}" ${{ matrix.arch }} dist
       - uses: actions/upload-artifact@v7
         with:

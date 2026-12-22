@@ -120,6 +120,14 @@ The Backend Monitor starts backends that stop, records each start and restart, a
 
 ## Plugins
 
-Plugins reference IIGO.Core and target net10.0, and the same build loads on both editions. List plugin folders under `Plugins:Paths` in `/etc/iigo-panel/appsettings.json`, then restart the service.
+Plugins reference IIGO.Core and target net10.0, and the same build loads on both editions.
+
+Each plugin has its own folder in `/opt/iigo-panel/Plugins`, named the same as its assembly, including upper and lower case: `/opt/iigo-panel/Plugins/IIGO.Pro/IIGO.Pro.dll`. Create `Plugins` if it isn't there, copy in the plugin's whole folder, then run `sudo systemctl restart iigo-panel`. The panel runs as root, so only root should be able to write to these folders.
+
+To keep a plugin somewhere else, list its folder under `Plugins:Paths` in `/etc/iigo-panel/appsettings.json`:
+
+```json
+"Plugins": { "Paths": [ "/srv/iigo-plugins/IIGO.Pro" ] }
+```
 
 A plugin that uses Windows-only APIs needs a Linux fallback for them.

@@ -13,7 +13,7 @@
     <RootNamespace>IIGO.Linux</RootNamespace>
     <Product>IIGO Panel</Product>
     <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <Version>1.0.0-beta2</Version>
+    <Version>1.0.0-beta3</Version>
     <UserSecretsId>iigo-panel-linux-5b1f8e0c-2f8e-4a51-9d3e-7c6a1e2b4f90</UserSecretsId>
     <InvariantGlobalization>false</InvariantGlobalization>
   </PropertyGroup>
