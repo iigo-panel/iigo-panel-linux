@@ -99,6 +99,24 @@ Caddy needs one line, `import iigo/*.caddy`, in its main Caddyfile. The Websites
 
 A site serves files from a folder, an app at an address, or PHP. A PHP site needs a PHP-FPM backend.
 
+### One system user per site
+
+Add Website has a checkbox, on by default, that gives the site its own system user. For a user named `example`, the panel:
+
+- creates `example` with no password and no shell
+- creates `/home/example/www` for the site's files. `example` owns both folders, and their mode is 750.
+- adds the web server's account (`www-data` for nginx, `caddy` for Caddy) to the group `example`, so it can read the files
+- adds a PHP-FPM backend named `example` that runs as `example`, for a PHP site
+
+Add Backend has the same checkbox, for .NET, Node and other programs. A program's service then runs as its own user.
+
+If one site is compromised, its code can't read or change the files of the others. Two things to know:
+
+- Don't run backends as `www-data` or `caddy` next to these sites. That account is in every site's group, so code that runs as it can read every site's files. This includes PHP-FPM's own `www` pool, if something uses it.
+- Caddy restarts when a user is created, because a running process doesn't pick up new groups. nginx only reloads.
+
+Deleting a site or backend keeps its user and files. The panel never changes users that already exist. To use one, clear the checkbox.
+
 ## Certificates
 
 An https binding uses PEM files you name, or an automatic certificate.

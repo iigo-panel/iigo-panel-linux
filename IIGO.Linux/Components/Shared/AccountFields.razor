@@ -1,6 +1,13 @@
 @* The account a backend runs as *@
+@using IIGO.Linux.Accounts
 @using IIGO.Linux.Backends
 
+@if (Account != null)
+{
+    <SiteAccountFields Draft="Account" What="backend" Problem="@AccountProblem" RestartsCaddy="RestartsCaddy" ErrorKey="User" Errors="Errors" OnChange="StateHasChanged" />
+}
+@if (Account is not { Create: true } || AccountProblem != null)
+{
 <div class="col-md-6 col-lg-3">
     <label for="user" class="form-label">Run as</label>
     <input id="user" class="form-control font-monospace @(Errors.ContainsKey("User") ? "is-invalid" : "")" @bind="Backend.Settings.User" disabled="@ReadOnly" placeholder="www-data" />
@@ -12,10 +19,21 @@
     <input id="group" class="form-control font-monospace @(Errors.ContainsKey("Group") ? "is-invalid" : "")" @bind="Backend.Settings.Group" disabled="@ReadOnly" placeholder="(the account's own)" />
     <Error For="Group" Errors="Errors" />
 </div>
+}
 
 @code {
     [Parameter, EditorRequired]
     public ManagedBackend Backend { get; set; } = default!;
+
+    /// <summary>Set on Add Backend: offers to create the account</summary>
+    [Parameter]
+    public SiteAccountDraft? Account { get; set; }
+
+    [Parameter]
+    public string? AccountProblem { get; set; }
+
+    [Parameter]
+    public bool RestartsCaddy { get; set; }
 
     [Parameter]
     public bool ReadOnly { get; set; }

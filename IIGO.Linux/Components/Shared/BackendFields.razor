@@ -1,4 +1,5 @@
 @* A backend's settings, for the Add Backend page and the backend's own page *@
+@using IIGO.Linux.Accounts
 @using IIGO.Linux.Backends
 
 <div class="row g-3">
@@ -6,7 +7,7 @@
     {
         <div class="col-md-6">
             <label for="backend-name" class="form-label">Name</label>
-            <input id="backend-name" class="form-control @Invalid("Name")" @bind="Backend.Name" placeholder="shop-api" maxlength="40" />
+            <input id="backend-name" class="form-control @Invalid("Name")" @bind="Backend.Name" @bind:after="NameChanged" placeholder="shop-api" maxlength="40" />
             <div class="form-text">Lower-case letters, digits and hyphens. Names the service: iigo-backend-<em>name</em>. Can't be changed later.</div>
             <Error For="Name" Errors="Errors" />
         </div>
@@ -36,6 +37,10 @@
             <div class="col-md-6">
                 <label for="workdir" class="form-label">Working folder</label>
                 <input id="workdir" class="form-control font-monospace @Invalid("WorkingDirectory")" @bind="Backend.Settings.WorkingDirectory" disabled="@ReadOnly" placeholder="/srv/shop" />
+                @if (Account != null && AccountProblem == null)
+                {
+                    <div class="form-text">Left blank with a new system user, this is the user's www folder.</div>
+                }
                 <Error For="WorkingDirectory" Errors="Errors" />
             </div>
             <div class="col-md-6">
@@ -44,7 +49,7 @@
                 <div class="form-text">Where the app answers. Sites can proxy to it. The app sets its own port, such as with ASPNETCORE_URLS or PORT below.</div>
                 <Error For="Address" Errors="Errors" />
             </div>
-            <AccountFields Backend="Backend" Errors="Errors" ReadOnly="ReadOnly" />
+            <AccountFields Backend="Backend" Errors="Errors" ReadOnly="ReadOnly" Account="Account" AccountProblem="@AccountProblem" RestartsCaddy="RestartsCaddy" />
 
             <div class="col-12">
                 <span class="form-label d-block">Environment variables</span>
@@ -127,7 +132,7 @@
                 </select>
                 <Error For="PhpVersion" Errors="Errors" />
             </div>
-            <AccountFields Backend="Backend" Errors="Errors" ReadOnly="ReadOnly" />
+            <AccountFields Backend="Backend" Errors="Errors" ReadOnly="ReadOnly" Account="Account" AccountProblem="@AccountProblem" RestartsCaddy="RestartsCaddy" />
             <div class="col-md-6 col-lg-4">
                 <label for="pm" class="form-label">Processes</label>
                 <select id="pm" class="form-select" @bind="Backend.Settings.ProcessManager" disabled="@ReadOnly">
@@ -183,6 +188,23 @@
     /// <summary>Why a kind can't be chosen on this server</summary>
     [Parameter]
     public IReadOnlyDictionary<BackendKind, string> Problems { get; set; } = new Dictionary<BackendKind, string>();
+
+    /// <summary>Set on Add Backend: offers to create the account the backend runs as</summary>
+    [Parameter]
+    public SiteAccountDraft? Account { get; set; }
+
+    /// <summary>Why accounts can't be created here, or null</summary>
+    [Parameter]
+    public string? AccountProblem { get; set; }
+
+    [Parameter]
+    public bool RestartsCaddy { get; set; }
+
+    void NameChanged()
+    {
+        if (Account != null)
+            Account.Source = Backend.Name;
+    }
 
     static readonly (BackendKind Kind, string Label, string Help)[] Kinds =
     [

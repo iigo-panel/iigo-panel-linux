@@ -49,6 +49,22 @@ namespace IIGO.Linux.Sites
         /// <summary>The site's file as the current web server would write it, or null with no web server</summary>
         public string? Render(ManagedSite site) => webServers.Resolve().Server?.Render(site);
 
+        /// <summary>
+        /// The problems <see cref="CreateAsync"/> would report, without creating anything. <paramref name="newBackend"/>
+        /// is a PHP-FPM backend about to be created for the site.
+        /// </summary>
+        public async Task<IReadOnlyDictionary<string, string>> CheckNewAsync(string name, SiteSettings settings, string? newBackend = null, CancellationToken cancellationToken = default)
+        {
+            var (server, problem) = webServers.Resolve();
+            if (server == null)
+                return new Dictionary<string, string> { ["Name"] = problem! };
+            await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+            var backends = await db.Backends.AsNoTracking().ToListAsync(cancellationToken);
+            if (newBackend != null)
+                backends.Add(new Backends.ManagedBackend { Name = newBackend, Kind = Backends.BackendKind.PhpFpm });
+            return Validate(new ManagedSite { Name = name.Trim(), Settings = settings.Clone() }, await db.Sites.AsNoTracking().ToListAsync(cancellationToken), server, backends);
+        }
+
         public async Task<SiteResult> CreateAsync(string name, SiteSettings settings, bool enabled = true, CancellationToken cancellationToken = default)
         {
             var (server, problem) = webServers.Resolve();

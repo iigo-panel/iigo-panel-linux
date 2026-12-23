@@ -1,4 +1,5 @@
 using IIGO.Hosting;
+using IIGO.Linux.Accounts;
 using IIGO.Linux.Backends;
 using IIGO.Linux.Certificates;
 using IIGO.Linux.Config;
@@ -70,6 +71,11 @@ namespace IIGO.Linux
             builder.Services.AddSingleton<BackendService>();
             builder.Services.AddSingleton<BackendMonitorService>();
             builder.Services.AddHostedService(sp => sp.GetRequiredService<BackendMonitorService>());
+
+            // A system account per site, with its folder and PHP-FPM pool
+            builder.Services.Configure<SiteAccountOptions>(builder.Configuration.GetSection(SiteAccountOptions.Section));
+            builder.Services.AddSingleton<SiteAccountService>();
+            builder.Services.AddSingleton<SiteSetupService>();
             builder.Services.AddScoped<IIGO.Api.IApiExceptionMapper, Api.LinuxApiExceptionMapper>();
 
             var app = builder.Build();

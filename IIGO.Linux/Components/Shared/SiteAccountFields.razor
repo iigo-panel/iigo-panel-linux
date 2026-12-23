@@ -1,0 +1,67 @@
+@* "Create a system user", on by default, for Add Website and Add Backend *@
+@using IIGO.Linux.Accounts
+@inject SiteAccountService Accounts
+
+<div class="col-12">
+    <div class="form-check">
+        <input class="form-check-input" type="checkbox" id="create-account" @bind="Draft.Create" @bind:after="Changed" disabled="@(Problem != null)" />
+        <label class="form-check-label" for="create-account">Create a system user for this @What</label>
+    </div>
+    <div class="form-text">
+        @if (Problem != null)
+        {
+            @Problem
+        }
+        else
+        {
+            <text>Keeps its files private from the other sites on this server. @Accounts.WebServerUser joins the user's group, so the web server can read them.</text>
+            @if (RestartsCaddy)
+            {
+                <text> Caddy restarts to pick that up, which interrupts every site for a moment.</text>
+            }
+        }
+    </div>
+</div>
+@if (Draft.Create && Problem == null)
+{
+    <div class="col-md-6">
+        <label for="account" class="form-label">System user</label>
+        <input id="account" class="form-control font-monospace @(Errors.ContainsKey(ErrorKey) ? "is-invalid" : "")" @bind="Draft.Name" @bind:after="Changed" maxlength="@SiteAccountService.MaxNameLength" placeholder="example" />
+        <div class="form-text">
+            @if (Draft.Name != "")
+            {
+                <text>Files go in <code>@Accounts.WebFolder(Draft.Name)</code>. </text>
+            }
+            It has no password, so nobody can sign in with it.
+        </div>
+        <Error For="@ErrorKey" Errors="Errors" />
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired]
+    public SiteAccountDraft Draft { get; set; } = default!;
+
+    /// <summary>"site" or "backend"</summary>
+    [Parameter]
+    public string What { get; set; } = "site";
+
+    /// <summary>Why the option isn't available, or null</summary>
+    [Parameter]
+    public string? Problem { get; set; }
+
+    [Parameter]
+    public bool RestartsCaddy { get; set; }
+
+    [Parameter]
+    public string ErrorKey { get; set; } = "Account";
+
+    [Parameter]
+    public IReadOnlyDictionary<string, string> Errors { get; set; } = new Dictionary<string, string>();
+
+    /// <summary>The form's other fields depend on the choice</summary>
+    [Parameter]
+    public EventCallback OnChange { get; set; }
+
+    Task Changed() => OnChange.InvokeAsync();
+}

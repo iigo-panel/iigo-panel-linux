@@ -121,6 +121,17 @@ namespace IIGO.Linux.Backends
 
         // ---- Changing ----
 
+        /// <summary>
+        /// The problems <see cref="CreateAsync"/> would report, without creating anything. With
+        /// <paramref name="accountIsNew"/>, the account and its folders are about to be created, so they aren't looked for.
+        /// </summary>
+        public async Task<IReadOnlyDictionary<string, string>> CheckNewAsync(ManagedBackend draft, bool accountIsNew = false, CancellationToken cancellationToken = default)
+        {
+            await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+            var backend = new ManagedBackend { Name = draft.Name, Kind = draft.Kind, Enabled = draft.Enabled, Settings = draft.Settings.Clone() };
+            return await ValidateAsync(backend, await db.Backends.AsNoTracking().ToListAsync(cancellationToken), isNew: true, cancellationToken, accountIsNew);
+        }
+
         public async Task<BackendResult> CreateAsync(ManagedBackend draft, CancellationToken cancellationToken = default)
         {
             await Gate.WaitAsync(cancellationToken);
@@ -362,7 +373,7 @@ namespace IIGO.Linux.Backends
 
         // ---- Writing ----
 
-        async Task<Dictionary<string, string>> ValidateAsync(ManagedBackend backend, List<ManagedBackend> others, bool isNew, CancellationToken cancellationToken)
+        async Task<Dictionary<string, string>> ValidateAsync(ManagedBackend backend, List<ManagedBackend> others, bool isNew, CancellationToken cancellationToken, bool accountIsNew = false)
         {
             var errors = BackendValidator.Validate(backend, others, isNew);
             if (Problem(backend.Kind) is string problem)
@@ -372,6 +383,8 @@ namespace IIGO.Linux.Backends
 
             if (backend.Kind == BackendKind.PhpFpm && !PhpVersions.Contains(backend.Settings.PhpVersion!))
                 errors.TryAdd("PhpVersion", $"PHP {backend.Settings.PhpVersion} with PHP-FPM isn't installed.");
+            if (accountIsNew)
+                return errors;
             if (!await AccountExistsAsync("passwd", backend.Settings.User, cancellationToken))
                 errors.TryAdd("User", $"There's no account named {backend.Settings.User}. Create it first, such as with: sudo useradd --system --no-create-home {backend.Settings.User}");
             if (backend.Settings.Group != null && !await AccountExistsAsync("group", backend.Settings.Group, cancellationToken))

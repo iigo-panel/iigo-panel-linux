@@ -33,7 +33,8 @@ TimeoutStopSec=30
 # Hardening that doesn't get in the way of its work
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectHome=read-only
+# Not ProtectHome: a site's own account has its folder in /home, which the panel creates
+ReadOnlyPaths=-/root -/run/user
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes

@@ -1,27 +1,52 @@
 @* What a site serves: a folder, an app at an address, or PHP run by a backend. For Add Website and the site's page. *@
+@using IIGO.Linux.Accounts
 @using IIGO.Linux.Backends
+@inject SiteAccountService Accounts
 
 <div class="col-12">
     <span class="form-label d-block">Serves</span>
     @foreach (var (kind, label) in Kinds)
     {
         <div class="form-check form-check-inline">
-            <input class="form-check-input" type="radio" id="kind-@kind" name="content-kind" disabled="@Disabled" checked="@(Settings.ContentKind == kind)" @onchange="@(() => Settings.ContentKind = kind)" />
+            <input class="form-check-input" type="radio" id="kind-@kind" name="content-kind" disabled="@Disabled" checked="@(Settings.ContentKind == kind)" @onchange="@(() => ChangeKindAsync(kind))" />
             <label class="form-check-label" for="kind-@kind">@label</label>
         </div>
     }
 </div>
 
-@if (Settings.ContentKind is SiteContentKind.Static or SiteContentKind.Php)
+@if (ChildContent != null && Settings.ContentKind != SiteContentKind.Proxy)
+{
+    @ChildContent
+}
+
+@if (OwnAccount)
+{
+    @* The folder and the PHP-FPM pool are made with the account *@
+    @if (Settings.ContentKind == SiteContentKind.Php)
+    {
+        <div class="col-md-6">
+            <label for="new-php-version" class="form-label">PHP version</label>
+            <select id="new-php-version" class="form-select @Invalid("PhpVersion")" @bind="Account!.PhpVersion" disabled="@Disabled">
+                @foreach (var version in PhpVersions)
+                {
+                    <option value="@version">PHP @version</option>
+                }
+            </select>
+            <Error For="PhpVersion" Errors="Errors" />
+            <div class="form-text">Adds a PHP-FPM backend that runs as the system user.</div>
+        </div>
+    }
+}
+else if (Settings.ContentKind is SiteContentKind.Static or SiteContentKind.Php)
 {
     <div class="col-md-8">
         <label for="root" class="form-label">Folder</label>
         <input id="root" class="form-control font-monospace @Invalid("RootPath")" @bind="Settings.RootPath" disabled="@Disabled" placeholder="/var/www/example" />
         <Error For="RootPath" Errors="Errors" />
-        <div class="form-text">The web server's account (www-data for nginx, caddy for Caddy) needs to be able to read it.</div>
+        <div class="form-text">The web server's account (@Accounts.WebServerUser) needs to be able to read it.</div>
     </div>
 }
-@if (Settings.ContentKind == SiteContentKind.Php)
+@if (Settings.ContentKind == SiteContentKind.Php && !OwnAccount)
 {
     var pools = Backends.Where(x => x.Kind == BackendKind.PhpFpm).ToList();
     <div class="col-md-4">
@@ -57,6 +82,7 @@
         {
             <div class="form-text">Suggests the addresses of your backends.</div>
         }
+        <div class="form-text">The app runs as the account set on its backend.</div>
     </div>
 }
 
@@ -72,6 +98,30 @@
 
     [Parameter]
     public IReadOnlyList<ManagedBackend> Backends { get; set; } = [];
+
+    /// <summary>Set on Add Website: when it creates an account, the folder and PHP-FPM backend come with it</summary>
+    [Parameter]
+    public SiteAccountDraft? Account { get; set; }
+
+    /// <summary>The PHP versions a new pool can run</summary>
+    [Parameter]
+    public IReadOnlyList<string> PhpVersions { get; set; } = [];
+
+    /// <summary>Shown under what the site serves, for sites with a folder</summary>
+    [Parameter]
+    public RenderFragment? ChildContent { get; set; }
+
+    /// <summary>What the site serves changed, which the rest of the page may depend on</summary>
+    [Parameter]
+    public EventCallback OnKindChange { get; set; }
+
+    Task ChangeKindAsync(SiteContentKind kind)
+    {
+        Settings.ContentKind = kind;
+        return OnKindChange.InvokeAsync();
+    }
+
+    bool OwnAccount => Account is { Create: true } && Settings.ContentKind != SiteContentKind.Proxy;
 
     static readonly (SiteContentKind Kind, string Label)[] Kinds =
     [

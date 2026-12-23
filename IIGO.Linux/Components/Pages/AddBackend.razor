@@ -1,6 +1,10 @@
 @page "/backends/new"
 @using IIGO.Linux.Backends
+@using IIGO.Linux.Accounts
 @inject BackendService BackendService
+@inject SiteSetupService Setup
+@inject SiteAccountService Accounts
+@inject WebServerProvider WebServers
 @inject NavigationManager Navigation
 @inject AuditLogService Audit
 @attribute [Authorize(Policy = Feature.CreateBackends)]
@@ -14,7 +18,8 @@
 
 <SectionCard>
     <form @onsubmit="CreateAsync" @onsubmit:preventDefault="true">
-        <BackendFields Backend="draft" IsNew="true" Errors="errors" PhpVersions="BackendService.PhpVersions" Problems="problems" />
+        <BackendFields Backend="draft" IsNew="true" Errors="errors" PhpVersions="BackendService.PhpVersions" Problems="problems"
+                       Account="account" AccountProblem="@Accounts.Problem" RestartsCaddy="@(WebServers.Resolve().Server?.Kind == WebServerKind.Caddy)" />
 
         @if (draft.Kind != BackendKind.External)
         {
@@ -39,6 +44,7 @@
 
 @code {
     ManagedBackend draft = new();
+    readonly SiteAccountDraft account = new();
     Dictionary<BackendKind, string> problems = [];
     IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
     string? error, errorOutput;
@@ -63,7 +69,9 @@
         errors = new Dictionary<string, string>();
         try
         {
-            var result = await BackendService.CreateAsync(draft);
+            var ownAccount = account.Create && Accounts.Problem == null && draft.Kind != BackendKind.External;
+            var user = account.Name;
+            var result = ownAccount ? await Setup.CreateBackendAsync(draft, user) : await BackendService.CreateAsync(draft);
             if (result.Errors != null)
             {
                 errors = result.Errors;
@@ -72,6 +80,8 @@
 
             var target = $"Backend {draft.Name.Trim()}{(result.Backend == null ? "" : $" ({result.Backend.Id})")}";
             await Audit.RecordActionAsync("Created backend", target, result.Succeeded && result.Error == null ? null : result.Message, result.Succeeded);
+            if (ownAccount && result.Succeeded)
+                await Audit.RecordActionAsync("Created system user", $"{user}, for backend {draft.Name.Trim()}", null, true);
             if (result.Succeeded)
                 // A program that didn't start is still created; its page shows why
                 Navigation.NavigateTo($"/backends/{result.Backend!.Id}");

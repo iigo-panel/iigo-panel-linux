@@ -1,5 +1,9 @@
 @page "/websites/new"
+@using IIGO.Linux.Accounts
 @inject SiteService Sites
+@inject SiteSetupService Setup
+@inject SiteAccountService Accounts
+@inject IAuthorizationService AuthorizationService
 @inject NavigationManager Navigation
 @inject AuditLogService Audit
 @inject IIGO.Linux.Backends.BackendService Backends
@@ -23,12 +27,14 @@ else
             <div class="row g-3">
                 <div class="col-md-6">
                     <label for="name" class="form-label">Name</label>
-                    <input id="name" class="form-control @Invalid("Name")" @bind="name" maxlength="@SiteValidator.MaxNameLength" />
+                    <input id="name" class="form-control @Invalid("Name")" @bind="name" @bind:after="@(() => account.Source = name)" maxlength="@SiteValidator.MaxNameLength" />
                     <Error For="Name" Errors="errors" />
                     <div class="form-text">Shown in the panel. The site's file is named by its number, so renaming is safe.</div>
                 </div>
 
-                <SiteContentFields Settings="settings" Errors="errors" Backends="backends" />
+                <SiteContentFields Settings="settings" Errors="errors" Backends="backends" Account="@(AccountProblem == null ? account : null)" PhpVersions="Backends.PhpVersions" OnKindChange="StateHasChanged">
+                    <SiteAccountFields Draft="account" Problem="@AccountProblem" RestartsCaddy="@(server.Kind == WebServerKind.Caddy)" Errors="errors" OnChange="StateHasChanged" />
+                </SiteContentFields>
 
                 <div class="col-12"><h2 class="h6 mb-0 mt-2">First binding</h2><div class="form-text mt-0">Add more on the site's page.</div></div>
                 <BindingFields Binding="binding" AutomaticCertificates="server.SupportsAutomaticCertificates" AutomaticLabel="@CertificateText.AutomaticLabel(server)" AutomaticHelp="@CertificateText.AutomaticHelp(server)" />
@@ -64,16 +70,30 @@ else
     bool busy;
     readonly SiteSettings settings = new();
     readonly SiteBinding binding = new();
+    readonly SiteAccountDraft account = new();
+    bool canCreateBackends;
     IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
     string? error, errorOutput;
 
     IReadOnlyList<IIGO.Linux.Backends.ManagedBackend> backends = [];
 
+    [CascadingParameter]
+    Task<AuthenticationState> AuthenticationState { get; set; } = default!;
+
     protected override async Task OnInitializedAsync()
     {
         (server, serverProblem) = Sites.WebServer;
         backends = await Backends.ListAsync();
+        account.PhpVersion = Backends.PhpVersions.FirstOrDefault();
+        canCreateBackends = (await AuthorizationService.AuthorizeAsync((await AuthenticationState).User, Feature.CreateBackends)).Succeeded;
     }
+
+    /// <summary>Why this site can't have its own account, or null. A PHP site's needs a PHP-FPM backend too.</summary>
+    string? AccountProblem =>
+        Accounts.Problem
+        ?? (settings.ContentKind != SiteContentKind.Php ? null
+            : !canCreateBackends ? "A PHP site's own user needs a PHP-FPM backend, and you don't have permission to create backends."
+            : Backends.Problem(IIGO.Linux.Backends.BackendKind.PhpFpm));
 
     string Invalid(string key) => errors.ContainsKey(key) ? "is-invalid" : "";
 
@@ -93,7 +113,11 @@ else
             if (candidate.ContentKind != SiteContentKind.Php)
                 candidate.Backend = null;
 
-            var result = await Sites.CreateAsync(name, candidate, start);
+            var ownAccount = account.Create && AccountProblem == null && candidate.ContentKind != SiteContentKind.Proxy;
+            var user = account.Name;
+            var result = ownAccount
+                ? await Setup.CreateSiteAsync(name, candidate, start, user, account.PhpVersion)
+                : await Sites.CreateAsync(name, candidate, start);
             if (result.Errors != null)
             {
                 errors = result.Errors;
@@ -102,6 +126,12 @@ else
 
             await Audit.RecordActionAsync("Created site", $"Site {name.Trim()}{(result.Site == null ? "" : $" ({result.Site.Id})")}",
                 result.Succeeded ? null : result.Message, result.Succeeded);
+            if (ownAccount && result.Succeeded)
+            {
+                await Audit.RecordActionAsync("Created system user", $"{user}, for site {name.Trim()}", null, true);
+                if (candidate.ContentKind == SiteContentKind.Php)
+                    await Audit.RecordActionAsync("Created backend", $"Backend {user}, for site {name.Trim()}", null, true);
+            }
             if (result.Succeeded)
                 Navigation.NavigateTo($"/websites/{result.Site!.Id}");
             else
