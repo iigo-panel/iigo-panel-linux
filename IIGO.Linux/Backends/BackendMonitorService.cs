@@ -69,6 +69,7 @@ namespace IIGO.Linux.Backends
                 switch (backend.Kind)
                 {
                     case BackendKind.Systemd:
+                    case BackendKind.Service:
                         var before = _restarts.TryGetValue(backend.Name, out var last) ? last : _baselined ? 0 : status.Restarts;
                         // A start that isn't one of systemd's own restarts sets its count back to 0
                         var restarts = status.Restarts >= before ? status.Restarts - before : status.Restarts;

@@ -8,7 +8,8 @@ using System.ComponentModel.DataAnnotations;
 namespace IIGO.Linux.Api
 {
     /// <summary>
-    /// Site backends: programs run as systemd services, PHP-FPM pools, and external apps the monitor watches.
+    /// Site backends: programs run as systemd services, PHP-FPM pools, external apps the monitor watches, and services
+    /// that were already on the server.
     /// They take the place of the Windows edition's app pools, so start, stop and recycle work the same way.
     /// Environment variable values are never returned, since they often hold passwords.
     /// </summary>
@@ -50,11 +51,12 @@ namespace IIGO.Linux.Api
         public async Task<ActionResult<BackendDetail>> CreateBackend([FromBody] CreateBackendRequest request, CancellationToken cancellationToken)
         {
             if (!Enum.TryParse<BackendKind>(request.Kind, ignoreCase: true, out var kind))
-                return Invalid("Kind", "Kind is Systemd, PhpFpm or External.");
+                return Invalid("Kind", "Kind is Systemd, PhpFpm, External or Service.");
 
             var draft = new ManagedBackend { Name = request.Name, Kind = kind, Enabled = request.Enabled, Settings = new BackendSettings() };
             if (request.Settings != null && Apply(request.Settings, draft.Settings, previous: null) is { } problem)
                 return problem;
+            draft.Settings.Unit = request.Settings?.Unit;
 
             var result = await backends.CreateAsync(draft, cancellationToken);
             if (!result.Succeeded)
@@ -83,6 +85,7 @@ namespace IIGO.Linux.Api
             return BackendDetail.From(result.Backend, status, BackendService.UsedBy(result.Backend, await sites.ListAsync(cancellationToken)), result.Error);
         }
 
+        /// <summary>Removes the backend and its files. An adopted service (kind Service) is only released: it keeps running.</summary>
         [HttpDelete("{id:int}")]
         public async Task<IActionResult> DeleteBackend(int id, CancellationToken cancellationToken)
         {
@@ -192,7 +195,7 @@ namespace IIGO.Linux.Api
                 new(status.State, status.Detail, status.MainPid, status.Restarts, status.Since, status.MemoryBytes);
         }
 
-        // Kind is Systemd, PhpFpm or External
+        // Kind is Systemd, PhpFpm, External or Service
         public sealed record BackendInfo(int Id, string Name, string Kind, bool Enabled, BackendStatusDto Status, List<string> UsedBy)
         {
             public static BackendInfo From(ManagedBackend backend, BackendStatus status, List<string> usedBy) =>
@@ -231,8 +234,8 @@ namespace IIGO.Linux.Api
             {
                 var s = b.Settings;
                 return new(b.Id, b.Name, b.Kind.ToString(), b.Enabled, BackendStatusDto.From(status), usedBy,
-                    b.Kind == BackendKind.Systemd ? b.UnitName : null,
-                    s.Command, s.WorkingDirectory, b.Kind == BackendKind.External ? null : s.User, s.Group, s.Address,
+                    b.IsSystemdUnit ? b.UnitName : null,
+                    s.Command, s.WorkingDirectory, b.Kind is BackendKind.External or BackendKind.Service ? null : s.User, s.Group, s.Address,
                     [.. s.Environment.Select(x => x.Name)],
                     s.Restart.ToString(), s.RestartDelaySeconds, s.MemoryLimitMb, s.CpuQuotaPercent, s.Sandbox,
                     s.PhpVersion, s.ProcessManager.ToString(), s.MaxChildren, s.MaxRequests,
@@ -252,6 +255,10 @@ namespace IIGO.Linux.Api
         public class BackendSettingsRequest
         {
             public string? Command { get; set; }
+
+            // For kind Service: the systemd service to adopt, such as umbraco@shop.service. Can't be changed later.
+            public string? Unit { get; set; }
+
             public string? WorkingDirectory { get; set; }
             public string? User { get; set; }
             public string? Group { get; set; }
@@ -279,7 +286,7 @@ namespace IIGO.Linux.Api
             [Required]
             public string Name { get; set; } = "";
 
-            // Systemd, PhpFpm or External
+            // Systemd, PhpFpm, External or Service
             [Required]
             public string Kind { get; set; } = "";
 

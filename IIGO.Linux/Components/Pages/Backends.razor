@@ -19,6 +19,7 @@
         @if (canCreate)
         {
             <a href="/backends/new" class="btn btn-primary"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add Backend</a>
+            <a href="/backends/adopt" class="btn btn-outline-primary"><i class="bi bi-box-arrow-in-down me-1" aria-hidden="true"></i>Adopt Service</a>
         }
         <a href="/backendmonitor" class="btn btn-outline-secondary"><i class="bi bi-heart-pulse me-1" aria-hidden="true"></i>Backend Monitor</a>
         <button @onclick="LoadAsync" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
@@ -41,7 +42,7 @@ else
     <SectionCard Flush="true">
         @if (backends.Count == 0)
         {
-            <EmptyState Icon="bi-boxes" Title="No backends" Message="Add one to run an app or PHP for your sites." />
+            <EmptyState Icon="bi-boxes" Title="No backends" Message="Add one to run an app or PHP for your sites, or adopt a systemd service that's already on this server." />
         }
         else
         {
@@ -82,19 +83,20 @@ else
                                     <div class="row-actions">
                                         @if (canEdit && backend.Kind != BackendKind.External)
                                         {
-                                            @if (backend.Enabled)
+                                            var unkept = !backend.Enabled && backend.Kind == BackendKind.Service && status?.IsUp == true;
+                                            @if (backend.Enabled || unkept)
                                             {
                                                 <button disabled="@busy" @onclick="@(() => RestartAsync(backend))" class="btn btn-sm btn-outline-secondary"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>@(backend.Kind == BackendKind.PhpFpm ? "Recycle" : "Restart")</button>
                                                 <button disabled="@busy" @onclick="@(() => SetEnabledAsync(backend, false))" class="btn btn-sm btn-outline-danger"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
                                             }
-                                            else
+                                            @if (!backend.Enabled)
                                             {
-                                                <button disabled="@busy" @onclick="@(() => SetEnabledAsync(backend, true))" class="btn btn-sm btn-outline-success"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
+                                                <button disabled="@busy" @onclick="@(() => SetEnabledAsync(backend, true))" class="btn btn-sm btn-outline-success"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>@(unkept ? "Keep running" : "Start")</button>
                                             }
                                         }
                                         @if (canCreate)
                                         {
-                                            <button disabled="@busy" @onclick="@(() => DeleteAsync(backend))" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+                                            <button disabled="@busy" @onclick="@(() => DeleteAsync(backend))" class="btn btn-sm btn-outline-danger"><i class="bi bi-trash me-1" aria-hidden="true"></i>@(backend.Kind == BackendKind.Service ? "Release" : "Delete")</button>
                                         }
                                     </div>
                                 </td>
@@ -137,6 +139,7 @@ else
     {
         BackendKind.Systemd => backend.Settings.Command,
         BackendKind.PhpFpm => $"PHP {backend.Settings.PhpVersion} as {backend.Settings.User}",
+        BackendKind.Service => backend.UnitName,
         _ => backend.Settings.Address,
     };
 
@@ -152,13 +155,11 @@ else
         if (!canCreate)
             return;
         var confirmed = await dialog.ShowAsync(
-            title: $"Delete {backend.Name}?",
-            message1: backend.Kind == BackendKind.External
-                ? "This removes it from the panel and the monitor."
-                : "This stops it and removes its files from systemd or PHP-FPM. The app's own files are kept.",
+            title: $"{(backend.Kind == BackendKind.Service ? "Release" : "Delete")} {backend.Name}?",
+            message1: BackendStatusText.DeleteMeans(backend),
             message2: "Do you want to proceed?");
         if (confirmed)
-            await RunAsync("Deleted backend", backend, () => BackendService.DeleteAsync(backend.Id), $"{backend.Name} deleted.");
+            await RunAsync(backend.Kind == BackendKind.Service ? "Released backend" : "Deleted backend", backend, () => BackendService.DeleteAsync(backend.Id), $"{backend.Name} deleted.");
     }
 
     async Task RunAsync(string action, ManagedBackend backend, Func<Task<BackendResult>> change, string done)

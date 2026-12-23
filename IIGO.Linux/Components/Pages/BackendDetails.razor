@@ -40,19 +40,19 @@ else
         <Actions>
             @if (canEdit && backend.Kind != BackendKind.External)
             {
-                @if (backend.Enabled)
+                @if (backend.Enabled || Unkept)
                 {
                     <button class="btn btn-outline-secondary" disabled="@busy" @onclick="RestartAsync"><i class="bi bi-arrow-repeat me-1" aria-hidden="true"></i>@(backend.Kind == BackendKind.PhpFpm ? "Recycle" : "Restart")</button>
                     <button class="btn btn-outline-danger" disabled="@busy" @onclick="@(() => SetEnabledAsync(false))"><i class="bi bi-stop-fill me-1" aria-hidden="true"></i>Stop</button>
                 }
-                else
+                @if (!backend.Enabled)
                 {
-                    <button class="btn btn-outline-success" disabled="@busy" @onclick="@(() => SetEnabledAsync(true))"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
+                    <button class="btn btn-outline-success" disabled="@busy" @onclick="@(() => SetEnabledAsync(true))"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>@(Unkept ? "Keep running" : "Start")</button>
                 }
             }
             @if (canDelete)
             {
-                <button class="btn btn-outline-danger" disabled="@busy" @onclick="DeleteAsync"><i class="bi bi-trash me-1" aria-hidden="true"></i>Delete</button>
+                <button class="btn btn-outline-danger" disabled="@busy" @onclick="DeleteAsync"><i class="bi bi-trash me-1" aria-hidden="true"></i>@(backend.Kind == BackendKind.Service ? "Release" : "Delete")</button>
             }
             <button class="btn btn-outline-secondary" disabled="@busy" @onclick="RefreshAsync"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
         </Actions>
@@ -81,12 +81,21 @@ else
                         <dt class="col-5">Memory</dt>
                         <dd class="col-7">@BackendStatusText.Memory(memory)</dd>
                     }
-                    @if (backend.Kind == BackendKind.Systemd)
+                    @if (backend.IsSystemdUnit)
                     {
                         <dt class="col-5">Restarts by systemd</dt>
                         <dd class="col-7">@(status?.Restarts ?? 0)</dd>
                         <dt class="col-5">Service</dt>
-                        <dd class="col-7"><code>@backend.UnitName</code></dd>
+                        <dd class="col-7"><code class="text-break">@backend.UnitName</code></dd>
+                    }
+                    @if (service != null)
+                    {
+                        <dt class="col-5">Runs as</dt>
+                        <dd class="col-7">@service.RunsAs</dd>
+                        <dt class="col-5">Kept running</dt>
+                        <dd class="col-7">@(backend.Enabled ? "Yes, by the monitor" : "No")</dd>
+                        <dt class="col-5">Starts with the server</dt>
+                        <dd class="col-7">@(service.StartsAtBoot ? "Yes" : "No")</dd>
                     }
                     @if (backend.Kind == BackendKind.PhpFpm)
                     {
@@ -132,6 +141,12 @@ else
             <pre class="small mb-0" style="max-height: 28rem; overflow: auto;"><code>@(string.IsNullOrWhiteSpace(log) ? "Nothing logged yet." : log)</code></pre>
         </SectionCard>
 
+        @if (backend.Kind == BackendKind.Service)
+        {
+            <SectionCard Title="Unit file" Subtitle="The panel only reads it. Change it on the server, run systemctl daemon-reload, then restart the backend here." Class="mt-3">
+                <pre class="small mb-0"><code>@(canEdit ? unitText : "Only shown to users who can change backends.")</code></pre>
+            </SectionCard>
+        }
         @foreach (var file in files)
         {
             <SectionCard Title="@System.IO.Path.GetFileName(file.Path)" Subtitle="@FileSubtitle(file)" Class="mt-3">
@@ -152,11 +167,17 @@ else
     List<ManagedSite> usedBy = [];
     IReadOnlyList<BackendFile> files = [];
     string log = "";
+    // For an adopted service: what systemd says about it, and its unit file
+    AdoptableService? service;
+    string unitText = "";
     string socket = "";
     bool loaded, busy, canEdit, canDelete;
     List<ToastMessage> messages = [];
     string? error, errorOutput;
     IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
+
+    /// <summary>An adopted service that runs without the panel keeping it so</summary>
+    bool Unkept => backend is { Kind: BackendKind.Service, Enabled: false } && status?.IsUp == true;
 
     string Target => $"Backend {backend?.Name} ({Id})";
 
@@ -186,6 +207,20 @@ else
         socket = WebServerSettings.Value.PhpSocket(backend.Name);
         status = await BackendService.GetStatusAsync(backend);
         log = await BackendService.GetLogAsync(backend);
+        if (backend.Kind == BackendKind.Service)
+        {
+            try
+            {
+                service = await BackendService.GetServiceAsync(backend.UnitName);
+            }
+            catch (SystemdException ex)
+            {
+                service = null;
+                Logger.LogWarning("Could not read {Unit}: {Error}", backend.UnitName, ex.Output);
+            }
+            if (canEdit)
+                unitText = await BackendService.GetUnitTextAsync(backend);
+        }
     }
 
     Task RefreshAsync() => LoadAsync(resetDraft: false);
@@ -215,14 +250,12 @@ else
         if (!canDelete || backend == null)
             return;
         var confirmed = await dialog.ShowAsync(
-            title: $"Delete {backend.Name}?",
-            message1: backend.Kind == BackendKind.External
-                ? "This removes it from the panel and the monitor."
-                : "This stops it and removes its files from systemd or PHP-FPM. The app's own files are kept.",
+            title: $"{(backend.Kind == BackendKind.Service ? "Release" : "Delete")} {backend.Name}?",
+            message1: BackendStatusText.DeleteMeans(backend),
             message2: "Do you want to proceed?");
         if (!confirmed)
             return;
-        if (await RunAsync("Deleted backend", () => BackendService.DeleteAsync(Id), reload: false))
+        if (await RunAsync(backend.Kind == BackendKind.Service ? "Released backend" : "Deleted backend", () => BackendService.DeleteAsync(Id), reload: false))
             Navigation.NavigateTo("/backends");
     }
 

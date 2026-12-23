@@ -49,6 +49,7 @@ namespace IIGO.Linux.Sites
             backend.HasIndex(x => x.Name).IsUnique();
             backend.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20);
             backend.Ignore(x => x.UnitName);
+            backend.Ignore(x => x.IsSystemdUnit);
             backend.Ignore(x => x.PoolName);
             backend.Property(x => x.Settings)
                 .HasColumnName("SettingsJson")

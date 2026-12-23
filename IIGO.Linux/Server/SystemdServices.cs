@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Text.RegularExpressions;
 using IIGO.Linux.Backends;
 using IIGO.Linux.Services;
+using IIGO.Linux.Sites;
 using IIGO.Linux.WebServers;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
 namespace IIGO.Linux.Server
@@ -60,14 +62,17 @@ namespace IIGO.Linux.Server
 
         public bool IsMasked => UnitFileState.StartsWith("masked", StringComparison.Ordinal) || LoadState == "masked";
 
-        /// <summary>The panel's page that manages this unit, for the units the panel writes itself</summary>
-        public string? ManagedPage => Name.StartsWith("iigo-backend-", StringComparison.Ordinal) ? "/backends"
+        /// <summary>The backend that adopted this service, if one did</summary>
+        public int? AdoptedBy { get; init; }
+
+        /// <summary>The panel's page that manages this unit: for units the panel writes itself, and adopted services</summary>
+        public string? ManagedPage => AdoptedBy is int id ? $"/backends/{id}"
+            : Name.StartsWith("iigo-backend-", StringComparison.Ordinal) ? "/backends"
             : Name.StartsWith("iigo-task-", StringComparison.Ordinal) ? "/tasks"
             : null;
 
         /// <summary>Stopping these can cut off access to the server</summary>
-        public bool IsCritical => ShortName is "ssh" or "sshd" or "dbus" or "systemd-networkd" or "systemd-resolved" or "NetworkManager" or "networking"
-            || ShortName.StartsWith("systemd-journald", StringComparison.Ordinal);
+        public bool IsCritical => SystemdServices.IsCriticalName(ShortName);
 
         public string RunsAs => string.IsNullOrEmpty(User) ? "root" : User;
 
@@ -78,14 +83,20 @@ namespace IIGO.Linux.Server
     /// Lists and controls systemd services. Starting, stopping and the rest go through systemctl, with the unit name
     /// checked against systemd's own list first.
     /// </summary>
-    public sealed partial class SystemdServices(ICommandRunner commands, IOptions<BackendOptions> backendOptions, ILogger<SystemdServices> logger)
+    public sealed partial class SystemdServices(ICommandRunner commands, IOptions<BackendOptions> backendOptions, IDbContextFactory<SitesDbContext> contexts, ILogger<SystemdServices> logger)
     {
         static readonly TimeSpan Timeout = TimeSpan.FromSeconds(90);
 
         const string Properties = "--property=Id,Description,LoadState,ActiveState,SubState,UnitFileState,User,MainPID,ExecStart,FragmentPath,ActiveEnterTimestamp,MemoryCurrent";
 
         /// <summary>The panel's own unit, such as iigo-panel.service, or null when systemd didn't start it</summary>
-        public string? SelfUnit { get; } = ReadSelfUnit();
+        public string? SelfUnit => CurrentUnit;
+
+        internal static string? CurrentUnit { get; } = ReadSelfUnit();
+
+        internal static bool IsCriticalName(string shortName) =>
+            shortName is "ssh" or "sshd" or "dbus" or "systemd-networkd" or "systemd-resolved" or "NetworkManager" or "networking"
+            || shortName.StartsWith("systemd-journald", StringComparison.Ordinal);
 
         public bool SystemdRunning => backendOptions.Value.SystemdRunning;
 
@@ -138,7 +149,17 @@ namespace IIGO.Linux.Server
             var result = await ShowWithTimesAsync(arguments => Systemctl(arguments, cancellationToken), [Properties, "--", .. names]);
             if (!result.Succeeded && result.Output.Length == 0)
                 throw new SystemdException("systemd didn't list its services.", FileWebServer.CommandOutput(result));
-            return [.. ParseShow(result.Output).Select(x => ToService(x, SelfUnit))];
+            var adopted = await AdoptedAsync(cancellationToken);
+            return [.. ParseShow(result.Output).Select(x => ToService(x, SelfUnit))
+                .Select(x => adopted.TryGetValue(x.Name, out var id) ? x with { AdoptedBy = id } : x)];
+        }
+
+        /// <summary>The services adopted as backends, by unit name</summary>
+        async Task<Dictionary<string, int>> AdoptedAsync(CancellationToken cancellationToken)
+        {
+            await using var db = await contexts.CreateDbContextAsync(cancellationToken);
+            var backends = await db.Backends.AsNoTracking().Where(x => x.Kind == BackendKind.Service).ToListAsync(cancellationToken);
+            return backends.DistinctBy(x => x.UnitName).ToDictionary(x => x.UnitName, x => x.Id, StringComparer.Ordinal);
         }
 
         public Task StartAsync(ServiceInfo service, CancellationToken cancellationToken = default) => Change("start", service, cancellationToken);

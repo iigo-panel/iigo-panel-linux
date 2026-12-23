@@ -16,6 +16,8 @@
 
 <ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
 
+<p class="text-body-secondary">Already have a systemd service for it, or a template such as myapp@@.service? <a href="/backends/adopt">Adopt it</a> instead.</p>
+
 <SectionCard>
     <form @onsubmit="CreateAsync" @onsubmit:preventDefault="true">
         <BackendFields Backend="draft" IsNew="true" Errors="errors" PhpVersions="BackendService.PhpVersions" Problems="problems"

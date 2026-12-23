@@ -7,7 +7,16 @@ namespace IIGO.Linux.Backends
         {
             BackendKind.Systemd => "Program",
             BackendKind.PhpFpm => "PHP-FPM pool",
+            BackendKind.Service => "Adopted service",
             _ => "External",
+        };
+
+        /// <summary>What deleting the backend does, for the question before it</summary>
+        public static string DeleteMeans(ManagedBackend backend) => backend.Kind switch
+        {
+            BackendKind.External => "This removes it from the panel and the monitor.",
+            BackendKind.Service => $"This removes it from the panel and the monitor. {backend.UnitName} is left as it is: if it's running, it keeps running.",
+            _ => "This stops it and removes its files from systemd or PHP-FPM. The app's own files are kept.",
         };
 
         /// <summary>The badge color, for states the shared badge doesn't know</summary>

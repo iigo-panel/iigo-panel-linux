@@ -133,8 +133,22 @@ Backends take the place of app pools. Each is one of:
 - **Program:** a .NET, Node, Python or other app, run as the systemd service `iigo-backend-<name>`. It runs as the account you choose, with optional memory and CPU limits and a sandbox. Environment variables are kept in `/etc/iigo-panel/backends/`, readable only by root.
 - **PHP-FPM pool:** written to `/etc/php/<ver>/fpm/pool.d/iigo-<name>.conf`, with its own account and process limits. It listens on `/run/php/iigo-<name>.sock`, which only the web server can open. Recycle reloads PHP-FPM, which replaces the pool's processes gracefully.
 - **External:** an app something else runs. The panel only watches it.
+- **Adopted service:** a systemd service that was already on the server. See below.
 
 The Backend Monitor starts backends that stop, records each start and restart, and notifies when one keeps stopping or an external one stops answering. The settings live under `Backends` in `/etc/iigo-panel/appsettings.json`; the defaults suit Debian and Ubuntu.
+
+### Adopt a service
+
+If an app already has a systemd service, use **Backends > Adopt Service**. The panel then starts, stops, restarts and watches it, and shows its log and unit file. It never changes the unit file.
+
+- **A template**, such as `umbraco@.service`: choose **Adopt an instance** and enter the instance name. For `shop`, the panel enables and starts `umbraco@shop.service`. Adopt each instance as its own backend.
+- **Services that came with packages** are hidden until you tick the box to show them.
+- **Keep it running** starts the service now and with the server. A service that's already running isn't restarted. The Backend Monitor starts it again if it stops, so stop it in the panel, not with `systemctl`.
+- **Release** takes it out of the panel. The service stays as it is.
+
+The panel won't adopt its own service, the web server, PHP-FPM, services that keep the server reachable such as `ssh`, systemd's own services, or services that run once and exit.
+
+In the API, create a backend with the kind `Service` and set `unit` in its settings.
 
 ## Plugins
 

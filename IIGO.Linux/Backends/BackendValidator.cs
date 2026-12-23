@@ -57,8 +57,11 @@ namespace IIGO.Linux.Backends
                     else
                         settings.Address = external;
                     break;
+                case BackendKind.Service:
+                    ValidateService(backend, others, isNew, Add);
+                    break;
                 default:
-                    Add("Kind", "Choose systemd, PHP-FPM or external.");
+                    Add("Kind", "Choose systemd, PHP-FPM, external or service.");
                     break;
             }
 
@@ -98,14 +101,7 @@ namespace IIGO.Linux.Backends
                     add("Environment", $"The value of {variable.Name} can't contain line breaks or control characters.");
             }
 
-            settings.Address = settings.Address?.Trim() is { Length: > 0 } address ? address : null;
-            if (settings.Address != null)
-            {
-                if (SiteValidator.TryNormalizeUpstream(settings.Address, out var normal))
-                    settings.Address = normal;
-                else
-                    add("Address", "Enter the address the app answers on, such as http://127.0.0.1:5000, or leave it blank.");
-            }
+            ValidateAddress(settings, add);
 
             if (settings.RestartDelaySeconds is < 0 or > 3600)
                 add("Restart", "The delay must be between 0 and 3600 seconds.");
@@ -113,6 +109,36 @@ namespace IIGO.Linux.Backends
                 add("Limits", "The memory limit must be 0 or more.");
             if (settings.CpuQuotaPercent is < 0 or > 100000)
                 add("Limits", "The CPU limit must be 0 or more.");
+        }
+
+        static void ValidateService(ManagedBackend backend, IEnumerable<ManagedBackend> others, bool isNew, Action<string, string> add)
+        {
+            ValidateAddress(backend.Settings, add);
+            if (!isNew)
+                return;
+
+            var unit = Server.SystemdServices.NormalizeName(backend.Settings.Unit);
+            if (unit == null)
+                add("Unit", "Enter the service's name, such as umbraco@shop.");
+            else if (ServiceFinder.IsTemplate(unit))
+                add("Unit", $"{unit} is a template. Name one of its services, such as {ServiceFinder.Instance(unit, "shop")}.");
+            else if (ServiceFinder.Reserved(unit) is string reserved)
+                add("Unit", reserved);
+            else if (others.FirstOrDefault(x => x.Kind == BackendKind.Service && x.Settings.Unit == unit) is { } other)
+                add("Unit", $"The backend {other.Name} already uses {unit}.");
+            else
+                backend.Settings.Unit = unit;
+        }
+
+        static void ValidateAddress(BackendSettings settings, Action<string, string> add)
+        {
+            settings.Address = settings.Address?.Trim() is { Length: > 0 } address ? address : null;
+            if (settings.Address == null)
+                return;
+            if (SiteValidator.TryNormalizeUpstream(settings.Address, out var normal))
+                settings.Address = normal;
+            else
+                add("Address", "Enter the address the app answers on, such as http://127.0.0.1:5000, or leave it blank.");
         }
 
         static void ValidatePhp(BackendSettings settings, Action<string, string> add)

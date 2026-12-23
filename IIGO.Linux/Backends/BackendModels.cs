@@ -13,7 +13,13 @@ namespace IIGO.Linux.Backends
         PhpFpm,
 
         /// <summary>An app at an address that something else runs. Watched only.</summary>
-        External
+        External,
+
+        /// <summary>
+        /// A systemd service that was already on the server, such as umbraco@shop.service. The panel starts, stops and
+        /// watches it, but never writes its unit file.
+        /// </summary>
+        Service
     }
 
     /// <summary>
@@ -38,8 +44,11 @@ namespace IIGO.Linux.Backends
 
         public DateTime Updated { get; set; }
 
-        /// <summary>The systemd unit: iigo-backend-&lt;name&gt;.service</summary>
-        public string UnitName => $"iigo-backend-{Name}.service";
+        /// <summary>The systemd unit: iigo-backend-&lt;name&gt;.service, or an adopted service's own unit</summary>
+        public string UnitName => Kind == BackendKind.Service ? Settings.Unit ?? "" : $"iigo-backend-{Name}.service";
+
+        /// <summary>Run by systemd, whether or not the panel wrote the unit</summary>
+        public bool IsSystemdUnit => Kind is BackendKind.Systemd or BackendKind.Service;
 
         /// <summary>The PHP-FPM pool's name and file stem: iigo-&lt;name&gt;</summary>
         public string PoolName => $"iigo-{Name}";
@@ -109,7 +118,12 @@ namespace IIGO.Linux.Backends
         /// <summary>NoNewPrivileges, PrivateTmp and a read-only /usr, /boot and /etc</summary>
         public bool Sandbox { get; set; } = true;
 
-        // ---- systemd and External ----
+        // ---- Service ----
+
+        /// <summary>The adopted unit, such as umbraco@shop.service. Can't change.</summary>
+        public string? Unit { get; set; }
+
+        // ---- systemd, External and Service ----
 
         /// <summary>Where the app answers, such as http://127.0.0.1:5000. Sites proxy to it; the monitor checks External ones.</summary>
         public string? Address { get; set; }

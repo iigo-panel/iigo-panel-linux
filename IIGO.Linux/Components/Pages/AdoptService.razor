@@ -1,0 +1,318 @@
+@page "/backends/adopt"
+@using IIGO.Linux.Backends
+@inject BackendService BackendService
+@inject NavigationManager Navigation
+@inject AuditLogService Audit
+@inject ILogger<AdoptService> Logger
+@attribute [Authorize(Policy = Feature.CreateBackends)]
+@rendermode InteractiveServer
+
+<PageTitle>Adopt Service</PageTitle>
+
+<PageHeader Title="Adopt Service" Subtitle="Makes a systemd service that's already on this server a backend. Its unit file isn't changed." ParentText="Backends" ParentHref="/backends">
+    <Actions>
+        @if (selected == null)
+        {
+            <button @onclick="LoadAsync" disabled="@(services == null)" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
+        }
+    </Actions>
+</PageHeader>
+
+<ResultAlert Message="@error" Output="@errorOutput" OnDismiss="@(() => error = errorOutput = null)" />
+
+@if (BackendService.Problem(BackendKind.Service) is string problem)
+{
+    <SectionCard>
+        <EmptyState Icon="bi-gear-wide-connected" Title="systemd isn't running" Message="@problem" />
+    </SectionCard>
+}
+else if (selected != null)
+{
+    <SectionCard Title="@selected.ShortName" Subtitle="@selected.Description">
+        <form @onsubmit="AdoptAsync" @onsubmit:preventDefault="true">
+            <div class="row g-3">
+                @if (selected.IsTemplate)
+                {
+                    <div class="col-12">
+                        <label for="instance" class="form-label">Instance</label>
+                        <div class="input-group" style="max-width: 32rem">
+                            <span class="input-group-text font-monospace">@selected.ShortName</span>
+                            <input id="instance" class="form-control font-monospace @Invalid("Unit")" @bind="instance" @bind:after="InstanceChangedAsync" placeholder="shop" maxlength="100" />
+                            <span class="input-group-text font-monospace">.service</span>
+                        </div>
+                        <div class="form-text">This is a template. The instance name takes the place of %i in its unit file.</div>
+                        <Error For="Unit" Errors="errors" />
+                    </div>
+                }
+                else
+                {
+                    <div class="col-12"><Error For="Unit" Errors="errors" /></div>
+                }
+
+                <div class="col-12">
+                    @{ var shown = service ?? selected; }
+                    <dl class="row mb-0 small">
+                        @if (service != null)
+                        {
+                            <dt class="col-sm-3">Status</dt>
+                            <dd class="col-sm-9">@(service.IsActive ? "Running" : service.ActiveState == "failed" ? "Failed" : "Stopped")@(service.StartsAtBoot ? ", starts with the server" : "")</dd>
+                        }
+                        <dt class="col-sm-3">Command</dt>
+                        <dd class="col-sm-9"><code class="text-break">@shown.Command</code></dd>
+                        <dt class="col-sm-3">Runs as</dt>
+                        <dd class="col-sm-9">@shown.RunsAs</dd>
+                        @if (shown.WorkingDirectory != null)
+                        {
+                            <dt class="col-sm-3">Working folder</dt>
+                            <dd class="col-sm-9"><code>@shown.WorkingDirectory</code></dd>
+                        }
+                        <dt class="col-sm-3">Unit file</dt>
+                        <dd class="col-sm-9"><code>@shown.FragmentPath</code></dd>
+                    </dl>
+                    @if (service?.WorkingDirectory is { } folder && !Directory.Exists(folder))
+                    {
+                        <div class="alert alert-warning mt-2 mb-0" role="alert"><i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>@folder doesn't exist, so the service can't start.@(selected.IsTemplate ? " Check the instance name." : "")</div>
+                    }
+                </div>
+
+                <div class="col-md-6">
+                    <label for="adopt-name" class="form-label">Backend name</label>
+                    <input id="adopt-name" class="form-control @Invalid("Name")" @bind="name" @bind:after="@(() => nameTyped = true)" maxlength="40" />
+                    <div class="form-text">Shown in the panel. Lower-case letters, digits and hyphens. Can't be changed later.</div>
+                    <Error For="Name" Errors="errors" />
+                </div>
+                <div class="col-md-6">
+                    <label for="adopt-address" class="form-label">Address</label>
+                    <input id="adopt-address" class="form-control font-monospace @Invalid("Address")" @bind="address" placeholder="http://127.0.0.1:5000" />
+                    <div class="form-text">Where the app answers, if you know it. It shows which sites use this backend. You can add it later.</div>
+                    <Error For="Address" Errors="errors" />
+                </div>
+                <div class="col-12">
+                    <div class="form-check">
+                        <input class="form-check-input" type="checkbox" id="keep-running" @bind="keepRunning" />
+                        <label class="form-check-label" for="keep-running">Keep it running</label>
+                        <div class="form-text">Starts it now if it's stopped, and whenever the server starts. The Backend Monitor starts it again if it stops, even if you stopped it with systemctl. A running service isn't restarted.</div>
+                    </div>
+                    <Error For="Kind" Errors="errors" />
+                </div>
+            </div>
+
+            <div class="mt-3">
+                <button type="submit" class="btn btn-primary" disabled="@busy">
+                    @if (busy)
+                    {
+                        <span class="spinner-border spinner-border-sm me-1" aria-hidden="true"></span>
+                    }
+                    Adopt
+                </button>
+                <button type="button" class="btn btn-outline-secondary ms-1" disabled="@busy" @onclick="Back">Back</button>
+            </div>
+        </form>
+    </SectionCard>
+}
+else if (services == null)
+{
+    <LoadingState />
+}
+else
+{
+    <SectionCard Flush="true">
+        <div class="d-flex flex-wrap align-items-center gap-3 p-3 border-bottom">
+            <div class="input-group mw-input">
+                <span class="input-group-text"><i class="bi bi-search" aria-hidden="true"></i></span>
+                <input type="search" class="form-control" placeholder="Filter services" aria-label="Filter services" @bind="filter" @bind:event="oninput" />
+            </div>
+            <div class="form-check mb-0">
+                <input class="form-check-input" type="checkbox" id="packaged" @bind="showPackaged" />
+                <label class="form-check-label" for="packaged">Also show services that came with packages</label>
+            </div>
+        </div>
+        @if (!Shown.Any())
+        {
+            <EmptyState Icon="bi-gear" Title="No services to adopt" Message="@(filter.Length > 0 ? "Nothing matches the filter." : "No service on this server was added by hand. Services that came with packages are hidden.")" />
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="table table-hover align-middle iigo-table">
+                    <thead>
+                        <tr>
+                            <th>Service</th>
+                            <th>Status</th>
+                            <th>Runs as</th>
+                            <th>Command</th>
+                            <th class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in Shown)
+                        {
+                            <tr>
+                                <td>
+                                    <span class="fw-semibold">@item.ShortName</span>
+                                    <div class="small text-body-secondary">@item.Description</div>
+                                </td>
+                                <td>
+                                    @if (item.IsTemplate)
+                                    {
+                                        <StatusBadge Status="Template" Variant="info" />
+                                    }
+                                    else if (item.IsActive)
+                                    {
+                                        <StatusBadge Status="Running" />
+                                    }
+                                    else
+                                    {
+                                        <StatusBadge Status="@(item.ActiveState == "failed" ? "Failed" : "Stopped")" Variant="@(item.ActiveState == "failed" ? "danger" : "secondary")" />
+                                    }
+                                </td>
+                                <td>@item.RunsAs</td>
+                                <td><div class="cell-truncate font-monospace small" title="@item.Command">@item.Command</div></td>
+                                <td class="text-end">
+                                    <button class="btn btn-sm btn-outline-primary text-nowrap" aria-label="Adopt @item.ShortName" @onclick="@(() => Select(item))">@(item.IsTemplate ? "Adopt an instance" : "Adopt")</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </SectionCard>
+}
+
+@code {
+    /// <summary>A service to start with, from the link on its own page</summary>
+    [SupplyParameterFromQuery]
+    public string? Unit { get; set; }
+
+    List<AdoptableService>? services;
+    // The row that was chosen, and what systemd says about the service itself: the same, or one instance of a template
+    AdoptableService? selected, service;
+    string filter = "";
+    bool showPackaged;
+
+    string instance = "", name = "", address = "";
+    bool nameTyped, keepRunning = true, busy;
+    string? error, errorOutput;
+    IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
+
+    IEnumerable<AdoptableService> Shown
+    {
+        get
+        {
+            var terms = filter.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            return services!.Where(x => (showPackaged || !x.IsPackaged)
+                && terms.All(term => $"{x.Unit} {x.Description} {x.RunsAs} {x.Command}".Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        if (Unit != null && SystemdServices.NormalizeName(Unit) is { } unit && services?.FirstOrDefault(x => x.Unit == unit) is { } asked)
+            Select(asked);
+    }
+
+    async Task LoadAsync()
+    {
+        try
+        {
+            services = await BackendService.ListAdoptableAsync();
+        }
+        catch (SystemdException ex)
+        {
+            (error, errorOutput) = (ex.Message, ex.Output);
+            services = [];
+        }
+    }
+
+    void Select(AdoptableService item)
+    {
+        selected = item;
+        service = item.IsTemplate ? null : item;
+        instance = address = "";
+        nameTyped = false;
+        name = item.IsTemplate ? "" : ServiceFinder.SuggestName(item.Unit);
+        // A new instance is adopted to be run; a service that's off may be off on purpose
+        keepRunning = item.IsTemplate || item.IsActive || item.StartsAtBoot;
+        errors = new Dictionary<string, string>();
+        error = errorOutput = null;
+    }
+
+    void Back()
+    {
+        selected = service = null;
+        errors = new Dictionary<string, string>();
+        error = errorOutput = null;
+    }
+
+    async Task InstanceChangedAsync()
+    {
+        errors = new Dictionary<string, string>();
+        service = null;
+        instance = instance.Trim();
+        if (selected == null || !ServiceFinder.InstancePattern().IsMatch(instance))
+            return;
+        var unit = ServiceFinder.Instance(selected.Unit, instance);
+        if (!nameTyped)
+            name = ServiceFinder.SuggestName(unit);
+        try
+        {
+            service = await BackendService.GetServiceAsync(unit);
+        }
+        catch (SystemdException ex)
+        {
+            (error, errorOutput) = (ex.Message, ex.Output);
+        }
+    }
+
+    async Task AdoptAsync()
+    {
+        if (selected == null || busy)
+            return;
+        error = errorOutput = null;
+        if (selected.IsTemplate && !ServiceFinder.InstancePattern().IsMatch(instance.Trim()))
+        {
+            errors = new Dictionary<string, string> { ["Unit"] = "Enter the instance's name, using letters, digits and : _ . - only." };
+            return;
+        }
+
+        busy = true;
+        errors = new Dictionary<string, string>();
+        var draft = new ManagedBackend
+        {
+            Name = name,
+            Kind = BackendKind.Service,
+            Enabled = keepRunning,
+            Settings = new BackendSettings { Unit = selected.IsTemplate ? ServiceFinder.Instance(selected.Unit, instance) : selected.Unit, Address = address },
+        };
+        var target = $"Backend {name.Trim()}, for {draft.Settings.Unit}";
+        try
+        {
+            var result = await BackendService.CreateAsync(draft);
+            if (result.Errors != null)
+            {
+                errors = result.Errors;
+                return;
+            }
+            await Audit.RecordActionAsync("Adopted service", target, result.Succeeded && result.Error == null ? null : result.Message, result.Succeeded);
+            if (result.Succeeded)
+                // A service that didn't start is still adopted; its page shows why
+                Navigation.NavigateTo($"/backends/{result.Backend!.Id}");
+            else
+                (error, errorOutput) = (result.Message, result.Output);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "Adopting {Unit} failed", draft.Settings.Unit);
+            await Audit.RecordFailedActionAsync("Adopted service", target, ex);
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    string Invalid(string key) => errors.ContainsKey(key) ? "is-invalid" : "";
+}

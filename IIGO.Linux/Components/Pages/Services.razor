@@ -12,7 +12,7 @@
 <Toasts class="p-3" Messages="messages" AutoHide="true" Delay="3000" Placement="ToastsPlacement.TopRight" />
 <ConfirmDialog @ref="dialog" />
 
-<PageHeader Title="Services" Subtitle="systemd services. To run your own program as a service, add it as a backend.">
+<PageHeader Title="Services" Subtitle="systemd services. To run your own program as a service, add it as a backend. To manage one that's already here, adopt it on the Backends page.">
     <Actions>
         <button @onclick="RefreshAsync" disabled="@(services == null)" class="btn btn-outline-secondary"><i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>Refresh</button>
     </Actions>
@@ -76,7 +76,7 @@ else
                                         }
                                         @if (service.ManagedPage is { } managedPage)
                                         {
-                                            <a href="@managedPage" class="btn btn-sm btn-outline-secondary" title="The panel writes this unit; change it there">Managed by the panel</a>
+                                            <a href="@managedPage" class="btn btn-sm btn-outline-secondary" title="Change it on the panel's page for it">Managed by the panel</a>
                                         }
                                         else
                                         {

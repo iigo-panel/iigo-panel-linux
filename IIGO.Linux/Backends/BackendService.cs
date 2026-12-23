@@ -49,6 +49,7 @@ namespace IIGO.Linux.Backends
         static readonly SemaphoreSlim Gate = new(1, 1);
         static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(60);
         readonly UnitFiles unitFiles = new(commands, logger);
+        readonly ServiceFinder finder = new(commands, options.Value);
 
         /// <summary>How long a started program has to stay up before it counts as started</summary>
         internal TimeSpan StartCheckDelay { get; set; } = TimeSpan.FromSeconds(2);
@@ -75,7 +76,7 @@ namespace IIGO.Linux.Backends
         /// <summary>Why backends of this kind can't be managed on this server, or null</summary>
         public string? Problem(BackendKind kind) => kind switch
         {
-            BackendKind.Systemd when !Options.SystemdRunning => "systemd isn't running on this server, so the panel can't run programs as services here.",
+            BackendKind.Systemd or BackendKind.Service when !Options.SystemdRunning => "systemd isn't running on this server, so the panel can't run programs as services here.",
             BackendKind.PhpFpm when PhpVersions.Count == 0 => "PHP-FPM isn't installed. Install it, such as with: sudo apt install php-fpm",
             _ => null,
         };
@@ -119,6 +120,25 @@ namespace IIGO.Linux.Backends
                 .Select(x => x.Name)
                 .Order(StringComparer.OrdinalIgnoreCase)];
 
+        // ---- Services the panel didn't write ----
+
+        /// <summary>The services and templates already on this server that can become backends</summary>
+        public async Task<List<AdoptableService>> ListAdoptableAsync(CancellationToken cancellationToken = default)
+        {
+            if (!Options.SystemdRunning)
+                return [];
+            var adopted = (await ListAsync(cancellationToken)).Where(x => x.Kind == BackendKind.Service).Select(x => x.UnitName).ToHashSet(StringComparer.Ordinal);
+            return await finder.ListAsync(adopted, cancellationToken);
+        }
+
+        /// <summary>What systemd says about one service or template; null when the name can't be a service's</summary>
+        public async Task<AdoptableService?> GetServiceAsync(string? unit, CancellationToken cancellationToken = default) =>
+            Options.SystemdRunning && Server.SystemdServices.NormalizeName(unit) is string name ? await finder.GetAsync(name, cancellationToken) : null;
+
+        /// <summary>An adopted service's unit file and drop-ins</summary>
+        public Task<string> GetUnitTextAsync(ManagedBackend backend, CancellationToken cancellationToken = default) =>
+            Options.SystemdRunning ? finder.GetTextAsync(backend.UnitName, cancellationToken) : Task.FromResult("");
+
         // ---- Changing ----
 
         /// <summary>
@@ -158,7 +178,11 @@ namespace IIGO.Linux.Backends
         }
 
         /// <summary>Changes a backend's state or settings, then writes it. The name and kind can't change.</summary>
-        public async Task<BackendResult> UpdateAsync(int id, Action<ManagedBackend> change, CancellationToken cancellationToken = default)
+        public Task<BackendResult> UpdateAsync(int id, Action<ManagedBackend> change, CancellationToken cancellationToken = default) =>
+            UpdateAsync(id, change, setState: false, cancellationToken);
+
+        /// <param name="setState">The admin asked to start or stop it, so do that even if the panel thinks it's done</param>
+        async Task<BackendResult> UpdateAsync(int id, Action<ManagedBackend> change, bool setState, CancellationToken cancellationToken)
         {
             await Gate.WaitAsync(cancellationToken);
             try
@@ -173,6 +197,7 @@ namespace IIGO.Linux.Backends
                 change(draft);
                 draft.Name = backend.Name;
                 draft.Kind = backend.Kind;
+                draft.Settings.Unit = backend.Settings.Unit;
 
                 var others = await db.Backends.AsNoTracking().Where(x => x.Id != id).ToListAsync(cancellationToken);
                 var errors = await ValidateAsync(draft, others, isNew: false, cancellationToken);
@@ -185,7 +210,7 @@ namespace IIGO.Linux.Backends
 
                 await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken);
                 await db.SaveChangesAsync(cancellationToken);
-                return await ApplyAsync(backend, previous, transaction, cancellationToken);
+                return await ApplyAsync(backend, previous, transaction, cancellationToken, setState);
             }
             finally
             {
@@ -194,8 +219,9 @@ namespace IIGO.Linux.Backends
         }
 
         public Task<BackendResult> SetEnabledAsync(int id, bool enabled, CancellationToken cancellationToken = default) =>
-            UpdateAsync(id, x => x.Enabled = enabled, cancellationToken);
+            UpdateAsync(id, x => x.Enabled = enabled, setState: true, cancellationToken);
 
+        /// <summary>Removes the backend and the files the panel wrote for it. An adopted service is left as it is.</summary>
         public async Task<BackendResult> DeleteAsync(int id, CancellationToken cancellationToken = default)
         {
             await Gate.WaitAsync(cancellationToken);
@@ -218,7 +244,9 @@ namespace IIGO.Linux.Backends
                 {
                     await RemoveAsync(backend, cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
-                    return new BackendResult(true, backend, Notice: $"Deleted {backend.Name}.");
+                    return new BackendResult(true, backend, Notice: backend.Kind == BackendKind.Service
+                        ? $"Released {backend.Name}. {backend.UnitName} was left as it is."
+                        : $"Deleted {backend.Name}.");
                 }
                 catch (BackendException ex)
                 {
@@ -237,7 +265,8 @@ namespace IIGO.Linux.Backends
             var backend = await GetAsync(id, cancellationToken);
             if (backend == null)
                 return BackendResult.Failed($"Backend {id} was not found.");
-            if (!backend.Enabled)
+            // An adopted service can be running without the panel keeping it so
+            if (!backend.Enabled && !(backend.Kind == BackendKind.Service && (await GetStatusAsync(backend, cancellationToken)).IsUp))
                 return BackendResult.Failed($"{backend.Name} is stopped. Start it instead.");
 
             await Gate.WaitAsync(cancellationToken);
@@ -246,10 +275,11 @@ namespace IIGO.Linux.Backends
                 switch (backend.Kind)
                 {
                     case BackendKind.Systemd:
+                    case BackendKind.Service:
                         var restart = await Systemctl(["restart", backend.UnitName], cancellationToken);
                         if (!restart.Succeeded)
                             return BackendResult.Failed($"{backend.Name} didn't restart.", await StartFailureOutputAsync(backend, restart, cancellationToken));
-                        return await CheckStartedAsync(backend, "Restarted.", cancellationToken);
+                        return await CheckStartedAsync(backend, "Restarted.", cancellationToken, saved: false);
                     case BackendKind.PhpFpm:
                         // PHP-FPM restarts every pool's processes gracefully on reload, as an app pool recycle does
                         var reload = await ReloadPhpAsync(backend.Settings.PhpVersion!, cancellationToken);
@@ -276,7 +306,7 @@ namespace IIGO.Linux.Backends
             {
                 return backend.Kind switch
                 {
-                    BackendKind.Systemd => await SystemdStatusAsync(backend, cancellationToken),
+                    BackendKind.Systemd or BackendKind.Service => await SystemdStatusAsync(backend, cancellationToken),
                     BackendKind.PhpFpm => await PhpStatusAsync(backend, cancellationToken),
                     _ => await ReachableAsync(backend.Settings.Address, cancellationToken)
                         ? new BackendStatus("Reachable", backend.Settings.Address)
@@ -298,11 +328,11 @@ namespace IIGO.Linux.Backends
             var result = await Server.SystemdServices.ShowWithTimesAsync(arguments => Systemctl(arguments, cancellationToken), [backend.UnitName, properties]);
             if (!result.Succeeded)
                 return new BackendStatus("Unknown", FileWebServer.CommandOutput(result));
-            return ParseSystemdShow(result.Output, backend.Enabled);
+            return ParseSystemdShow(result.Output, backend.Enabled, adopted: backend.Kind == BackendKind.Service);
         }
 
         /// <summary>Reads systemctl show's KEY=value lines</summary>
-        internal static BackendStatus ParseSystemdShow(string output, bool enabled)
+        internal static BackendStatus ParseSystemdShow(string output, bool enabled, bool adopted = false)
         {
             var values = output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(x => x.Split('=', 2))
@@ -317,7 +347,9 @@ namespace IIGO.Linux.Backends
             var since = Server.SystemdServices.ParseUnixTimestamp(Value("ActiveEnterTimestamp"));
 
             if (Value("LoadState") == "not-found")
-                return new BackendStatus(enabled ? "Failed" : "Stopped", "systemd doesn't know the unit. Save the backend to write it again.");
+                return new BackendStatus(enabled ? "Failed" : "Stopped", adopted
+                    ? "systemd doesn't know the service any more. Its unit file may have been removed."
+                    : "systemd doesn't know the unit. Save the backend to write it again.");
 
             var state = Value("ActiveState") switch
             {
@@ -366,7 +398,7 @@ namespace IIGO.Linux.Backends
                 return "";
             if (!Options.SystemdRunning)
                 return "The journal needs systemd.";
-            var unit = backend.Kind == BackendKind.Systemd ? backend.UnitName : PhpService(backend.Settings.PhpVersion!);
+            var unit = backend.IsSystemdUnit ? backend.UnitName : PhpService(backend.Settings.PhpVersion!);
             var result = await commands.RunAsync("journalctl", ["-u", unit, "-n", lines.ToString(CultureInfo.InvariantCulture), "--no-pager", "-o", "short-iso"], CommandTimeout, cancellationToken);
             return result.Succeeded ? result.Output.TrimEnd() : FileWebServer.CommandOutput(result);
         }
@@ -381,6 +413,13 @@ namespace IIGO.Linux.Backends
             if (errors.Count > 0 || backend.Kind == BackendKind.External)
                 return errors;
 
+            if (backend.Kind == BackendKind.Service)
+            {
+                if (isNew)
+                    await ValidateServiceAsync(backend, others, errors, cancellationToken);
+                return errors;
+            }
+
             if (backend.Kind == BackendKind.PhpFpm && !PhpVersions.Contains(backend.Settings.PhpVersion!))
                 errors.TryAdd("PhpVersion", $"PHP {backend.Settings.PhpVersion} with PHP-FPM isn't installed.");
             if (accountIsNew)
@@ -394,11 +433,35 @@ namespace IIGO.Linux.Backends
             return errors;
         }
 
+        async Task ValidateServiceAsync(ManagedBackend backend, List<ManagedBackend> others, Dictionary<string, string> errors, CancellationToken cancellationToken)
+        {
+            AdoptableService? service;
+            try
+            {
+                service = await finder.GetAsync(backend.Settings.Unit!, cancellationToken);
+            }
+            catch (Server.SystemdException ex)
+            {
+                errors.TryAdd("Unit", $"{ex.Message} {ex.Output}".Trim());
+                return;
+            }
+
+            if (service == null || service.Unit.Length == 0)
+                errors.TryAdd("Unit", $"systemd doesn't know {backend.Settings.Unit}.");
+            else if (ServiceFinder.Problem(service) is string problem)
+                errors.TryAdd("Unit", problem);
+            else if (others.FirstOrDefault(x => x.Kind == BackendKind.Service && x.Settings.Unit == service.Unit) is { } other)
+                errors.TryAdd("Unit", $"The backend {other.Name} already uses {service.Unit}.");
+            else
+                // An alias becomes the service's real name, which is how systemd reports it
+                backend.Settings.Unit = service.Unit;
+        }
+
         async Task<bool> AccountExistsAsync(string database, string name, CancellationToken cancellationToken) =>
             (await commands.RunAsync("getent", [database, name], TimeSpan.FromSeconds(10), cancellationToken)).Succeeded;
 
         async Task<BackendResult> ApplyAsync(ManagedBackend backend, ManagedBackend? previous,
-            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction, CancellationToken cancellationToken)
+            Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction transaction, CancellationToken cancellationToken, bool setState = false)
         {
             try
             {
@@ -406,6 +469,7 @@ namespace IIGO.Linux.Backends
                 {
                     BackendKind.Systemd => await ApplySystemdAsync(backend, cancellationToken),
                     BackendKind.PhpFpm => await ApplyPhpAsync(backend, previous, cancellationToken),
+                    BackendKind.Service => await ApplyServiceAsync(backend, previous, setState, cancellationToken),
                     _ => new BackendResult(true, backend, Notice: "Saved. The panel only watches external backends."),
                 };
                 await transaction.CommitAsync(cancellationToken);
@@ -457,14 +521,83 @@ namespace IIGO.Linux.Backends
             return await CheckStartedAsync(backend, active ? "Saved and restarted." : "Saved and started.", cancellationToken);
         }
 
+        /// <summary>
+        /// Starts or stops an adopted service. Its unit file is never written, a running service is never restarted,
+        /// and one the panel doesn't keep running is only stopped when the admin asks.
+        /// </summary>
+        async Task<BackendResult> ApplyServiceAsync(ManagedBackend backend, ManagedBackend? previous, bool setState, CancellationToken cancellationToken)
+        {
+            var adopting = previous == null;
+            if (!backend.Enabled)
+                return setState ? await StopServiceAsync(backend, cancellationToken)
+                    : new BackendResult(true, backend, Notice: adopting ? "Adopted. The panel doesn't keep it running until you start it." : "Saved.");
+            if (!adopting && !setState)
+                return new BackendResult(true, backend, Notice: "Saved.");
+
+            var saved = adopting ? "Adopted" : "Saved";
+            var bootProblem = await EnableServiceAsync(backend, cancellationToken);
+            if ((await Systemctl(["is-active", backend.UnitName], cancellationToken)).Succeeded)
+                return new BackendResult(true, backend, Notice: Sentences(adopting ? "Adopted. It was already running, so it wasn't restarted." : "It's already running.", bootProblem));
+
+            var start = await Systemctl(["start", backend.UnitName], cancellationToken);
+            if (!start.Succeeded)
+                return new BackendResult(true, backend, Error: $"{saved}, but {backend.Name} didn't start.", Output: await StartFailureOutputAsync(backend, start, cancellationToken));
+            return await CheckStartedAsync(backend, Sentences(adopting ? "Adopted and started." : "Started.", bootProblem), cancellationToken);
+        }
+
+        static string Sentences(string first, string? second) => second == null ? first : $"{first} {second}";
+
+        /// <summary>Makes the service start with the server. Returns why it won't, or null.</summary>
+        async Task<string?> EnableServiceAsync(ManagedBackend backend, CancellationToken cancellationToken)
+        {
+            var state = await UnitFileStateAsync(backend, cancellationToken);
+            if (state == "enabled")
+                return null;
+            if (state is "static" or "generated" or "transient" or "")
+                return "Its unit has no [Install] section, so it doesn't start with the server on its own.";
+            var enable = await Systemctl(["enable", backend.UnitName], cancellationToken);
+            return enable.Succeeded ? null : $"systemd couldn't set it to start with the server: {FileWebServer.CommandOutput(enable)}";
+        }
+
+        /// <summary>Such as enabled, disabled or static; null when systemd doesn't say</summary>
+        async Task<string?> UnitFileStateAsync(ManagedBackend backend, CancellationToken cancellationToken)
+        {
+            try
+            {
+                return (await finder.GetAsync(backend.UnitName, cancellationToken))?.UnitFileState;
+            }
+            catch (Server.SystemdException ex)
+            {
+                logger.LogWarning("Could not read how {Unit} starts: {Error}", backend.UnitName, ex.Output);
+                return null;
+            }
+        }
+
+        async Task<BackendResult> StopServiceAsync(ManagedBackend backend, CancellationToken cancellationToken)
+        {
+            var stop = await Systemctl(["stop", backend.UnitName], cancellationToken);
+            if (!stop.Succeeded)
+                throw new BackendException($"systemd couldn't stop {backend.UnitName}.", FileWebServer.CommandOutput(stop));
+
+            if (await UnitFileStateAsync(backend, cancellationToken) is { } state && !state.StartsWith("enabled", StringComparison.Ordinal))
+                return new BackendResult(true, backend, Notice: "Stopped.");
+            // Disabling a linked unit deletes the link, and systemd would no longer know the service
+            if (finder.IsLinked(backend.UnitName))
+                return new BackendResult(true, backend, Notice: "Stopped. Its unit file is a link, so the panel left it set to start with the server.");
+            var disable = await Systemctl(["disable", backend.UnitName], cancellationToken);
+            return new BackendResult(true, backend, Notice: disable.Succeeded
+                ? "Stopped. It won't start with the server."
+                : $"Stopped, but it still starts with the server: {FileWebServer.CommandOutput(disable)}");
+        }
+
         /// <summary>A program can start and exit at once; wait a moment, then look</summary>
-        async Task<BackendResult> CheckStartedAsync(ManagedBackend backend, string notice, CancellationToken cancellationToken)
+        async Task<BackendResult> CheckStartedAsync(ManagedBackend backend, string notice, CancellationToken cancellationToken, bool saved = true)
         {
             await Task.Delay(StartCheckDelay, cancellationToken);
             var status = await SystemdStatusAsync(backend, cancellationToken);
             if (status.State is "Running" or "Starting")
                 return new BackendResult(true, backend, Notice: notice);
-            return new BackendResult(true, backend, Error: $"Saved, but {backend.Name} stopped right after starting.", Output: await GetLogAsync(backend, 20, cancellationToken));
+            return new BackendResult(true, backend, Error: $"{(saved ? "Saved, but " : "")}{backend.Name} stopped right after starting.", Output: await GetLogAsync(backend, 20, cancellationToken));
         }
 
         async Task<string> StartFailureOutputAsync(ManagedBackend backend, CommandResult result, CancellationToken cancellationToken)

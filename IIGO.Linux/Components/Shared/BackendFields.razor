@@ -154,6 +154,15 @@
             </div>
             break;
 
+        case BackendKind.Service:
+            <div class="col-md-6">
+                <label for="service-address" class="form-label">Address</label>
+                <input id="service-address" class="form-control font-monospace @Invalid("Address")" @bind="Backend.Settings.Address" disabled="@ReadOnly" placeholder="http://127.0.0.1:5000" />
+                <div class="form-text">Where the app answers. It shows which sites use this backend. The service's own settings are in its unit file. Saving doesn't restart it.</div>
+                <Error For="Address" Errors="Errors" />
+            </div>
+            break;
+
         case BackendKind.External:
             <div class="col-md-6">
                 <label for="external-address" class="form-label">Address</label>

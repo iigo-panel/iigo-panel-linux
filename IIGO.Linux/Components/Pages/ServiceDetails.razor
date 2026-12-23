@@ -40,6 +40,10 @@ else
             }
             else
             {
+                @if (canAdopt && !service.IsSelf && !service.IsMasked && IIGO.Linux.Backends.ServiceFinder.Reserved(service.Name) == null)
+                {
+                    <a href="/backends/adopt?unit=@Uri.EscapeDataString(service.ShortName)" class="btn btn-outline-secondary"><i class="bi bi-box-arrow-in-down me-1" aria-hidden="true"></i>Adopt as backend</a>
+                }
                 @if (canControl && service.IsStopped && !service.IsMasked)
                 {
                     <button disabled="@busy" @onclick="StartAsync" class="btn btn-outline-success"><i class="bi bi-play-fill me-1" aria-hidden="true"></i>Start</button>
@@ -118,13 +122,14 @@ else
     ServiceInfo? service;
     string? log, error, errorOutput;
     List<ToastMessage> messages = [];
-    bool loading = true, busy, canControl, isAdmin;
+    bool loading = true, busy, canControl, canAdopt, isAdmin;
 
     protected override async Task OnInitializedAsync()
     {
         var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         isAdmin = user.IsInRole("Administrator");
         canControl = (await AuthorizationService.AuthorizeAsync(user, Feature.StartRestartServices)).Succeeded;
+        canAdopt = (await AuthorizationService.AuthorizeAsync(user, Feature.CreateBackends)).Succeeded;
         await LoadAsync();
     }
 
