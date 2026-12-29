@@ -63,7 +63,7 @@ namespace IIGO.Linux.Api
                 Backend = string.IsNullOrWhiteSpace(request.Backend) ? null : request.Backend,
                 Bindings = [request.ToBinding()],
             };
-            var result = await sites.CreateAsync(request.Name, settings, request.Enabled, cancellationToken);
+            var result = await sites.CreateAsync(request.Name, settings, request.Enabled, cancellationToken, limited: !await ApiCaller.HasFullAccessAsync(HttpContext));
             if (!result.Succeeded)
                 return FromFailure(result);
 
@@ -207,7 +207,7 @@ namespace IIGO.Linux.Api
 
         async Task<ActionResult<WebsiteDetail>> Edit(int id, string description, Action<ManagedSite> change, CancellationToken cancellationToken)
         {
-            var result = await sites.UpdateAsync(id, change, cancellationToken);
+            var result = await sites.UpdateAsync(id, change, cancellationToken, limited: !await ApiCaller.HasFullAccessAsync(HttpContext));
             if (!result.Succeeded)
                 return FromFailure(result);
             Logger.LogInformation("API key {KeyName} {Change} site {SiteName} ({SiteId})", KeyName, description, result.Site!.Name, id);

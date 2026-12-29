@@ -92,8 +92,8 @@ else
 
         <div class="col-lg-8">
             <SectionCard Title="Settings" Class="h-100">
-                <TaskFields Model="draft" Errors="errors" ReadOnly="@(!canEdit)" ShowEnvironmentValues="canEdit" Preview="preview" OnScheduleChanged="PreviewAsync" />
-                @if (canEdit)
+                <TaskFields Model="draft" Errors="errors" ReadOnly="@(!isAdmin)" ShowEnvironmentValues="isAdmin" Preview="preview" OnScheduleChanged="PreviewAsync" />
+                @if (isAdmin)
                 {
                     <button class="btn btn-primary mt-3" disabled="@busy" @onclick="SaveAsync">Save</button>
                     <span class="form-text ms-2">A run in progress finishes with the old settings.</span>
@@ -109,7 +109,7 @@ else
     @foreach (var file in TaskService.Render(task))
     {
         <SectionCard Title="@System.IO.Path.GetFileName(file.Path)" Subtitle="@file.Path" Class="mt-3">
-            <pre class="small mb-0"><code>@(file.Private && !canEdit ? "Only shown to users who can change tasks." : file.Content)</code></pre>
+            <pre class="small mb-0"><code>@(file.Private && !isAdmin ? "Only shown to administrators." : file.Content)</code></pre>
         </SectionCard>
     }
 }
@@ -125,12 +125,17 @@ else
     IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
     List<ToastMessage> messages = [];
     string? log, error, errorOutput;
-    bool canEdit, busy, loaded;
+    // Run, stop, enable, disable and delete
+    bool canEdit;
+    // Change: a task runs any command as any account, so that needs the Administrator role
+    bool isAdmin;
+    bool busy, loaded;
 
     protected override async Task OnInitializedAsync()
     {
         var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditScheduledTasks)).Succeeded;
+        isAdmin = user.IsInRole("Administrator");
         await LoadAsync();
     }
 
@@ -177,6 +182,8 @@ else
 
     async Task SaveAsync()
     {
+        if (!isAdmin)
+            return;
         busy = true;
         error = errorOutput = null;
         try

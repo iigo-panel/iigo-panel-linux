@@ -145,14 +145,20 @@ namespace IIGO.Linux.Backends
         /// The problems <see cref="CreateAsync"/> would report, without creating anything. With
         /// <paramref name="accountIsNew"/>, the account and its folders are about to be created, so they aren't looked for.
         /// </summary>
-        public async Task<IReadOnlyDictionary<string, string>> CheckNewAsync(ManagedBackend draft, bool accountIsNew = false, CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyDictionary<string, string>> CheckNewAsync(ManagedBackend draft, bool accountIsNew = false, CancellationToken cancellationToken = default,
+            bool limited = false)
         {
             await using var db = await contexts.CreateDbContextAsync(cancellationToken);
             var backend = new ManagedBackend { Name = draft.Name, Kind = draft.Kind, Enabled = draft.Enabled, Settings = draft.Settings.Clone() };
-            return await ValidateAsync(backend, await db.Backends.AsNoTracking().ToListAsync(cancellationToken), isNew: true, cancellationToken, accountIsNew);
+            return await ValidateAsync(backend, await db.Backends.AsNoTracking().ToListAsync(cancellationToken), isNew: true, cancellationToken, accountIsNew, limited);
         }
 
-        public async Task<BackendResult> CreateAsync(ManagedBackend draft, CancellationToken cancellationToken = default)
+        /// <param name="limited">
+        /// For callers who aren't administrators. The backend may only run as an account the panel made for a site:
+        /// a backend runs any program as its account, so root or another privileged account would hand them the server.
+        /// Its address must be on this server, so a site can't be pointed at other machines through it.
+        /// </param>
+        public async Task<BackendResult> CreateAsync(ManagedBackend draft, CancellationToken cancellationToken = default, bool limited = false)
         {
             await Gate.WaitAsync(cancellationToken);
             try
@@ -161,7 +167,7 @@ namespace IIGO.Linux.Backends
                 var others = await db.Backends.AsNoTracking().ToListAsync(cancellationToken);
                 var backend = new ManagedBackend { Name = draft.Name, Kind = draft.Kind, Enabled = draft.Enabled, Settings = draft.Settings.Clone() };
 
-                var errors = await ValidateAsync(backend, others, isNew: true, cancellationToken);
+                var errors = await ValidateAsync(backend, others, isNew: true, cancellationToken, limited: limited);
                 if (errors.Count > 0)
                     return new BackendResult(false, Errors: errors);
 
@@ -178,11 +184,12 @@ namespace IIGO.Linux.Backends
         }
 
         /// <summary>Changes a backend's state or settings, then writes it. The name and kind can't change.</summary>
-        public Task<BackendResult> UpdateAsync(int id, Action<ManagedBackend> change, CancellationToken cancellationToken = default) =>
-            UpdateAsync(id, change, setState: false, cancellationToken);
+        /// <param name="limited">As for <see cref="CreateAsync"/>. Also refuses changes to a backend that already runs as another account.</param>
+        public Task<BackendResult> UpdateAsync(int id, Action<ManagedBackend> change, CancellationToken cancellationToken = default, bool limited = false) =>
+            UpdateAsync(id, change, setState: false, cancellationToken, limited);
 
         /// <param name="setState">The admin asked to start or stop it, so do that even if the panel thinks it's done</param>
-        async Task<BackendResult> UpdateAsync(int id, Action<ManagedBackend> change, bool setState, CancellationToken cancellationToken)
+        async Task<BackendResult> UpdateAsync(int id, Action<ManagedBackend> change, bool setState, CancellationToken cancellationToken, bool limited = false)
         {
             await Gate.WaitAsync(cancellationToken);
             try
@@ -200,7 +207,9 @@ namespace IIGO.Linux.Backends
                 draft.Settings.Unit = backend.Settings.Unit;
 
                 var others = await db.Backends.AsNoTracking().Where(x => x.Id != id).ToListAsync(cancellationToken);
-                var errors = await ValidateAsync(draft, others, isNew: false, cancellationToken);
+                // An address someone else set is left alone
+                var errors = await ValidateAsync(draft, others, isNew: false, cancellationToken, limited: limited,
+                    keptAddress: backend.Settings.Address);
                 if (errors.Count > 0)
                     return new BackendResult(false, Errors: errors);
 
@@ -405,9 +414,12 @@ namespace IIGO.Linux.Backends
 
         // ---- Writing ----
 
-        async Task<Dictionary<string, string>> ValidateAsync(ManagedBackend backend, List<ManagedBackend> others, bool isNew, CancellationToken cancellationToken, bool accountIsNew = false)
+        async Task<Dictionary<string, string>> ValidateAsync(ManagedBackend backend, List<ManagedBackend> others, bool isNew, CancellationToken cancellationToken, bool accountIsNew = false,
+            bool limited = false, string? keptAddress = null)
         {
             var errors = BackendValidator.Validate(backend, others, isNew);
+            if (limited && backend.Settings.Address is { } address && address != keptAddress && !SiteAccessLimits.IsLocalAddress(address))
+                errors.TryAdd("Address", "Only administrators can use an address on another machine. Use one on this server, such as http://127.0.0.1:5000.");
             if (Problem(backend.Kind) is string problem)
                 errors.TryAdd("Kind", problem);
             if (errors.Count > 0 || backend.Kind == BackendKind.External)
@@ -424,6 +436,13 @@ namespace IIGO.Linux.Backends
                 errors.TryAdd("PhpVersion", $"PHP {backend.Settings.PhpVersion} with PHP-FPM isn't installed.");
             if (accountIsNew)
                 return errors;
+            if (limited)
+            {
+                if (!await IsSiteAccountAsync(backend.Settings.User, cancellationToken))
+                    errors.TryAdd("User", $"Only administrators can run a backend as {backend.Settings.User}. Choose an account the panel made for a site.");
+                if (backend.Settings.Group != null)
+                    errors.TryAdd("Group", "Only administrators can set a group. Leave it blank for the user's own group.");
+            }
             if (!await AccountExistsAsync("passwd", backend.Settings.User, cancellationToken))
                 errors.TryAdd("User", $"There's no account named {backend.Settings.User}. Create it first, such as with: sudo useradd --system --no-create-home {backend.Settings.User}");
             if (backend.Settings.Group != null && !await AccountExistsAsync("group", backend.Settings.Group, cancellationToken))
@@ -455,6 +474,25 @@ namespace IIGO.Linux.Backends
             else
                 // An alias becomes the service's real name, which is how systemd reports it
                 backend.Settings.Unit = service.Unit;
+        }
+
+        /// <summary>
+        /// Whether the panel made this account for a site: a system account that isn't root and carries the panel's
+        /// comment, which only root can set
+        /// </summary>
+        async Task<bool> IsSiteAccountAsync(string name, CancellationToken cancellationToken)
+        {
+            if (!BackendValidator.AccountPattern().IsMatch(name))
+                return false;
+            var result = await commands.RunAsync("getent", ["passwd", name], TimeSpan.FromSeconds(10), cancellationToken);
+            return result.Succeeded && IsSiteAccountEntry(result.Output);
+        }
+
+        /// <summary>Reads a passwd line: name:x:uid:gid:comment:home:shell</summary>
+        internal static bool IsSiteAccountEntry(string passwdLine)
+        {
+            var fields = passwdLine.Trim().Split(':');
+            return fields.Length >= 5 && fields[2] != "0" && fields[4] == IIGO.Linux.Accounts.SiteAccountService.AccountComment;
         }
 
         async Task<bool> AccountExistsAsync(string database, string name, CancellationToken cancellationToken) =>

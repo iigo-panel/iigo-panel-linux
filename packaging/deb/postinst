@@ -40,7 +40,9 @@ case "$1" in
 IIGO Panel is installed. Until it has HTTPS it answers only on this server, and sign-in needs HTTPS.
   With a certificate you have:  sudo iigo-panel config https --cert <fullchain.pem> --key <privkey.pem>
   For a first sign-in:          sudo iigo-panel config https --self-signed
-Then open https://<this server>:8443, sign in as admin and choose a new password straight away.
+Then open https://<this server>:8443 and sign in as admin. Its first password is random:
+  sudo cat /var/lib/iigo-panel/initial-passwords.txt
+The panel asks for a new password at once.
 
 MSG
         fi

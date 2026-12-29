@@ -159,6 +159,98 @@ namespace IIGO.Linux.Tests
             Assert.True(File.Exists(UnitFile));
         }
 
+        const string SiteAccount = "shop:x:997:997:IIGO Panel site:/home/shop:/usr/sbin/nologin\n";
+
+        [Fact]
+        public async Task Create_Limited_AllowsAnAccountThePanelMade()
+        {
+            overrides["getent passwd shop"] = new CommandResult(0, SiteAccount, "");
+
+            var result = await Backends.CreateAsync(Program(), Ct, limited: true);
+
+            Assert.True(result.Succeeded, result.Message);
+            Assert.True(File.Exists(UnitFile));
+        }
+
+        [Theory]
+        [InlineData("root", "root:x:0:0:root:/root:/bin/bash\n")]
+        [InlineData("www-data", "www-data:x:33:33:www-data:/var/www:/usr/sbin/nologin\n")]
+        // The comment alone isn't enough: user 0 is root, whatever it's called
+        [InlineData("toor", "toor:x:0:0:IIGO Panel site:/root:/bin/bash\n")]
+        public async Task Create_Limited_RefusesOtherAccounts(string user, string entry)
+        {
+            overrides[$"getent passwd {user}"] = new CommandResult(0, entry, "");
+            var backend = Program();
+            backend.Settings.User = user;
+
+            var result = await Backends.CreateAsync(backend, Ct, limited: true);
+
+            Assert.False(result.Succeeded);
+            Assert.Contains("Only administrators", result.Errors!["User"]);
+            Assert.DoesNotContain(commands.Commands, x => x.StartsWith("systemctl", StringComparison.Ordinal));
+            Assert.False(File.Exists(UnitFile));
+        }
+
+        [Fact]
+        public async Task Create_Limited_RefusesAGroup()
+        {
+            overrides["getent passwd shop"] = new CommandResult(0, SiteAccount, "");
+            var backend = Program();
+            backend.Settings.Group = "docker";
+
+            var result = await Backends.CreateAsync(backend, Ct, limited: true);
+
+            Assert.False(result.Succeeded);
+            Assert.Contains("Group", result.Errors!.Keys);
+        }
+
+        [Theory]
+        [InlineData("http://127.0.0.1:5001", true)]
+        [InlineData("http://localhost:5001", true)]
+        [InlineData("http://[::1]:5001", true)]
+        [InlineData("http://10.0.0.8:8080", false)]
+        [InlineData("http://169.254.169.254:80", false)]
+        [InlineData("http://internal.example.com:80", false)]
+        public async Task Create_Limited_KeepsTheAddressOnThisServer(string address, bool allowed)
+        {
+            var backend = new ManagedBackend { Name = "shop-api", Kind = BackendKind.External, Enabled = true, Settings = new BackendSettings { Address = address } };
+
+            var result = await Backends.CreateAsync(backend, Ct, limited: true);
+
+            Assert.Equal(allowed, result.Succeeded);
+            if (!allowed)
+                Assert.Contains("Only administrators", result.Errors!["Address"]);
+        }
+
+        [Fact]
+        public async Task Update_Limited_LeavesAnAddressAnAdministratorSet()
+        {
+            var backend = new ManagedBackend { Name = "shop-api", Kind = BackendKind.External, Enabled = true, Settings = new BackendSettings { Address = "http://10.0.0.8:8080" } };
+            var id = (await Backends.CreateAsync(backend, Ct)).Backend!.Id;
+
+            var kept = await Backends.UpdateAsync(id, x => { }, Ct, limited: true);
+            var moved = await Backends.UpdateAsync(id, x => x.Settings.Address = "http://10.0.0.9:8080", Ct, limited: true);
+
+            Assert.True(kept.Succeeded, kept.Message);
+            Assert.Contains("Address", moved.Errors!.Keys);
+        }
+
+        [Fact]
+        public async Task Update_Limited_RefusesChangesToABackendThatRunsAsRoot()
+        {
+            var backend = Program();
+            backend.Settings.User = "root";
+            var created = await Backends.CreateAsync(backend, Ct);
+            Assert.True(created.Succeeded, created.Message);
+            overrides["getent passwd root"] = new CommandResult(0, "root:x:0:0:root:/root:/bin/bash\n", "");
+
+            var result = await Backends.UpdateAsync(created.Backend!.Id, x => x.Settings.Command = "/bin/sh -c id", Ct, limited: true);
+
+            Assert.False(result.Succeeded);
+            Assert.Contains("User", result.Errors!.Keys);
+            Assert.DoesNotContain("/bin/sh", File.ReadAllText(UnitFile));
+        }
+
         [Fact]
         public async Task Create_UnknownAccountTouchesNothing()
         {

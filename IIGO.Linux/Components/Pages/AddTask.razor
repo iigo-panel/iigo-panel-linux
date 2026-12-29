@@ -3,7 +3,8 @@
 @inject TaskService TaskService
 @inject NavigationManager Navigation
 @inject AuditLogService Audit
-@attribute [Authorize(Policy = Feature.EditScheduledTasks)]
+@* A task runs any command as any account, root included, so adding one needs the Administrator role *@
+@attribute [Authorize(Roles = "Administrator")]
 @rendermode InteractiveServer
 
 <PageTitle>Add Task</PageTitle>

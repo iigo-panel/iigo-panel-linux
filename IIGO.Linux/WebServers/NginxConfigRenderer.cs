@@ -151,6 +151,13 @@ namespace IIGO.Linux.WebServers
                 text.Append(settings.ContentKind == SiteContentKind.Php ? $"{Indent}index index.php index.html index.htm;\n" : $"{Indent}index index.html index.htm;\n");
             }
 
+            // nginx's account can read every site's files, so a link inside one site to another site's file would
+            // serve it. A link is only followed when its owner also owns what it points to. The site's own folder
+            // is exempt, so a root such as /srv/app/current may itself be a link.
+            if (settings.ContentKind == SiteContentKind.Proxy)
+                text.Append('\n');
+            text.Append($"{Indent}disable_symlinks if_not_owner from=$document_root;\n");
+
             if (settings.Limits.MaxBodySizeMb > 0)
                 text.Append($"{Indent}client_max_body_size {settings.Limits.MaxBodySizeMb}m;\n");
 

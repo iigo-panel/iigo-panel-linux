@@ -45,7 +45,12 @@ namespace IIGO.Linux.Api
             return Content(await tasks.GetLogAsync(task, Math.Clamp(lines, 1, 1000), cancellationToken), "text/plain");
         }
 
+        /// <summary>
+        /// Adds a task. Needs a full-access key: a task runs any command as any account, root included, so adding or
+        /// changing one is as good as being an administrator.
+        /// </summary>
         [HttpPost]
+        [ApiFullAccess]
         public async Task<ActionResult<TaskDto>> AddTask([FromBody] CreateTaskRequest request, CancellationToken cancellationToken)
         {
             var draft = new ManagedTask { Name = request.Name, Enabled = request.Enabled };
@@ -59,8 +64,9 @@ namespace IIGO.Linux.Api
             return CreatedAtAction(nameof(GetTask), new { name = result.Task.Name }, TaskDto.From(result.Task, await tasks.GetStatusAsync(result.Task, cancellationToken)));
         }
 
-        /// <summary>Changes settings. Fields left out keep their values. An environment variable sent without a value keeps its value.</summary>
+        /// <summary>Changes settings. Fields left out keep their values. An environment variable sent without a value keeps its value. Needs a full-access key, like adding a task.</summary>
         [HttpPut("{name}")]
+        [ApiFullAccess]
         public async Task<ActionResult<TaskDto>> UpdateTask(string name, [FromBody] TaskSettingsRequest request, CancellationToken cancellationToken)
         {
             var task = await tasks.GetByNameAsync(name, cancellationToken);

@@ -7,6 +7,7 @@
 @inject WebServerProvider WebServers
 @inject NavigationManager Navigation
 @inject AuditLogService Audit
+@inject AuthenticationStateProvider AuthenticationStateProvider
 @attribute [Authorize(Policy = Feature.CreateBackends)]
 @rendermode InteractiveServer
 
@@ -51,6 +52,11 @@
     IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
     string? error, errorOutput;
     bool busy;
+    // Others may only run a backend as an account the panel made for a site
+    bool isAdmin;
+
+    protected override async Task OnInitializedAsync() =>
+        isAdmin = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User.IsInRole("Administrator");
 
     protected override void OnInitialized()
     {
@@ -73,7 +79,7 @@
         {
             var ownAccount = account.Create && Accounts.Problem == null && draft.Kind != BackendKind.External;
             var user = account.Name;
-            var result = ownAccount ? await Setup.CreateBackendAsync(draft, user) : await BackendService.CreateAsync(draft);
+            var result = ownAccount ? await Setup.CreateBackendAsync(draft, user, limited: !isAdmin) : await BackendService.CreateAsync(draft, limited: !isAdmin);
             if (result.Errors != null)
             {
                 errors = result.Errors;

@@ -16,7 +16,8 @@ namespace IIGO.Linux.Accounts
         /// Creates a site served from a new account's folder. A PHP site also gets a PHP-FPM pool that runs as the
         /// account and has its name. <paramref name="settings"/>'s folder and backend are filled in here.
         /// </summary>
-        public async Task<SiteResult> CreateSiteAsync(string name, SiteSettings settings, bool enabled, string account, string? phpVersion, CancellationToken cancellationToken = default)
+        public async Task<SiteResult> CreateSiteAsync(string name, SiteSettings settings, bool enabled, string account, string? phpVersion, CancellationToken cancellationToken = default,
+            bool limited = false)
         {
             account = account.Trim();
             var site = settings.Clone();
@@ -39,7 +40,7 @@ namespace IIGO.Linux.Accounts
                 var errors = new Dictionary<string, string>();
                 if (await accounts.ValidateAsync(account, cancellationToken) is string problem)
                     errors["Account"] = problem;
-                foreach (var (key, message) in await sites.CheckNewAsync(name, site, pool?.Name, cancellationToken))
+                foreach (var (key, message) in await sites.CheckNewAsync(name, site, pool?.Name, cancellationToken, limited))
                 {
                     // The folder and pool come from the account's name, so its own message is the one to show
                     if (key is not ("RootPath" or "Backend"))
@@ -68,11 +69,11 @@ namespace IIGO.Linux.Accounts
                 {
                     if (pool != null)
                     {
-                        created = await backends.CreateAsync(pool, cancellationToken);
+                        created = await backends.CreateAsync(pool, cancellationToken, limited);
                         if (!created.Succeeded || created.Error != null)
                             return SiteResult.Failed($"The PHP-FPM pool wasn't set up, so the site wasn't created. {created.Message}", created.Output);
                     }
-                    var result = await sites.CreateAsync(name, site, enabled, cancellationToken);
+                    var result = await sites.CreateAsync(name, site, enabled, cancellationToken, limited);
                     finished = result.Succeeded;
                     return result;
                 }
@@ -93,7 +94,7 @@ namespace IIGO.Linux.Accounts
         }
 
         /// <summary>Creates a backend that runs as a new account. A program with no working folder gets the account's www folder.</summary>
-        public async Task<BackendResult> CreateBackendAsync(ManagedBackend draft, string account, CancellationToken cancellationToken = default)
+        public async Task<BackendResult> CreateBackendAsync(ManagedBackend draft, string account, CancellationToken cancellationToken = default, bool limited = false)
         {
             account = account.Trim();
             var backend = new ManagedBackend { Name = draft.Name, Kind = draft.Kind, Enabled = draft.Enabled, Settings = draft.Settings.Clone() };
@@ -110,7 +111,7 @@ namespace IIGO.Linux.Accounts
                 var errors = new Dictionary<string, string>();
                 if (await accounts.ValidateAsync(account, cancellationToken) is string problem)
                     errors["User"] = problem;
-                foreach (var (key, message) in await backends.CheckNewAsync(backend, accountIsNew: true, cancellationToken))
+                foreach (var (key, message) in await backends.CheckNewAsync(backend, accountIsNew: true, cancellationToken, limited))
                     errors.TryAdd(key, message);
                 if (errors.Count > 0)
                     return new BackendResult(false, Errors: errors);
@@ -128,7 +129,7 @@ namespace IIGO.Linux.Accounts
                 try
                 {
                     // A program that's saved but didn't start counts: its files usually arrive after the account does
-                    var result = await backends.CreateAsync(backend, cancellationToken);
+                    var result = await backends.CreateAsync(backend, cancellationToken, limited);
                     finished = result.Succeeded;
                     return result;
                 }

@@ -12,7 +12,11 @@ On Debian 12 or later, or Ubuntu 22.04 or later, on amd64 or arm64:
 curl -fsSL https://github.com/iigo-panel/iigo-panel-linux/releases/latest/download/install.sh | sudo bash
 ```
 
-This installs the latest release with its dependencies. On a first install it also gives the panel a self-signed certificate and opens port 8443 if ufw is on. Then open `https://<server>:8443` and sign in as `admin` with the default password `IIGOAdmin#10`. The panel asks for a new password at once. Do this straight away: until then, anyone who can reach the port can sign in.
+This installs the latest release with its dependencies. On a first install it also gives the panel a self-signed certificate and opens port 8443 if ufw is on. Then open `https://<server>:8443` and sign in as `admin` with the password the installer prints. The panel makes a random first password on each new install and keeps it in `/var/lib/iigo-panel/initial-passwords.txt`, which only root can read (`sudo cat` it if you missed it). The panel asks for a new password at once, and deletes the file after that.
+
+A new install also makes administrators set up an authenticator app at first sign-in. Change that under Settings, Require two-factor authentication. Installs from before keep their setting.
+
+The installer checks the package against the SHA-256 the release lists for it, and installs nothing if they differ. That catches a download that was changed or cut short. It doesn't prove who published the release: the script and the checksum both come from GitHub.
 
 Options go after `bash -s --`, as in `... | sudo bash -s -- --web-server nginx`:
 
@@ -114,6 +118,8 @@ If one site is compromised, its code can't read or change the files of the other
 
 - Don't run backends as `www-data` or `caddy` next to these sites. That account is in every site's group, so code that runs as it can read every site's files. This includes PHP-FPM's own `www` pool, if something uses it.
 - Caddy restarts when a user is created, because a running process doesn't pick up new groups. nginx only reloads.
+- On nginx, a symbolic link in a site's folder is only followed when its owner also owns what it points to (`disable_symlinks if_not_owner`). So one site can't link to another site's files and have nginx serve them. A link made by a different account than the files it points to, such as one root made to files `www-data` owns, stops working: change the link's owner with `chown -h`. The site's root folder itself may still be a link.
+- Caddy has no such setting. On Caddy, a compromised site can still link to another site's files and read them through the web server. Use nginx where sites must be kept apart.
 
 Deleting a site or backend keeps its user and files. The panel never changes users that already exist. To use one, clear the checkbox.
 
@@ -149,6 +155,16 @@ If an app already has a systemd service, use **Backends > Adopt Service**. The p
 The panel won't adopt its own service, the web server, PHP-FPM, services that keep the server reachable such as `ssh`, systemd's own services, or services that run once and exit.
 
 In the API, create a backend with the kind `Service` and set `unit` in its settings.
+
+## What users who aren't administrators can do
+
+The panel runs as root, so some permissions would hand over the server if they had no limits. These actions need the Administrator role, or a full-access API key:
+
+- **Scheduled tasks.** Adding or changing a task. A task runs any command as any account. The Edit Scheduled Tasks permission covers running, stopping, enabling, disabling and deleting.
+- **Backends.** Running a backend as an account the panel didn't make for a site, setting its group, or changing a backend that already runs as such an account. Also giving a backend an address on another machine: others use `localhost` or a loopback address.
+- **Websites.** Putting a site's files, or a folder location, outside `/home`, `/srv` and `/var/www`. Also passing requests to an address that isn't a backend's. Add the app as a backend first.
+
+Values an administrator set stay as they are when someone else changes the rest of a site or backend. To allow more folders, list them in `WebServer:SiteFolders` in `/etc/iigo-panel/appsettings.json`.
 
 ## Plugins
 

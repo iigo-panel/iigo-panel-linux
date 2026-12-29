@@ -66,12 +66,24 @@ else
     else
         release="https://api.github.com/repos/$repo/releases/latest"
     fi
-    url=$(curl -fsSL "$release" | grep -o '"browser_download_url": *"[^"]*_'"$arch"'\.deb"' | head -1 | sed 's/.*"\(https[^"]*\)"/\1/') \
-        || true
+    # The release lists each file's address and, before it, its SHA-256
+    asset=$(curl -fsSL "$release" | awk -v suffix="_$arch.deb" '
+        /"name":/ { digest = "" }
+        /"digest": *"sha256:/ { digest = $0; sub(/.*"sha256:/, "", digest); sub(/".*/, "", digest) }
+        /"browser_download_url":/ {
+            url = $0; sub(/.*"browser_download_url": *"/, "", url); sub(/".*/, "", url)
+            if (substr(url, length(url) - length(suffix) + 1) == suffix) { print url, digest; exit }
+        }') || true
+    url=${asset%% *}
+    digest=${asset#* }
     [ -n "$url" ] || fail "couldn't find a package for $arch in ${version:+release v$version of }$repo."
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "the release doesn't give a checksum for $(basename "$url"), so it can't be checked. Download it yourself and use --file."
     package="$work/$(basename "$url")"
     echo "Downloading $url"
     curl -fsSL -o "$package" "$url"
+    # A package changed or cut short on the way is refused before apt runs anything in it as root
+    echo "$digest  $package" | sha256sum --check --status \
+        || fail "$(basename "$url") doesn't match the checksum the release gives for it. Nothing was installed."
 fi
 
 # apt installs the package's dependencies too, which dpkg -i wouldn't
@@ -101,12 +113,27 @@ if [ "$firewall" -eq 1 ] && command -v ufw >/dev/null && ufw status | grep -q "^
     ufw allow "$port/tcp" comment "IIGO Panel"
 fi
 
+# The panel makes a random first password for admin when it first starts, and keeps it in a file only root can
+# read, as a line "admin: <password>"
+password_file=/var/lib/iigo-panel/initial-passwords.txt
+password=
+for _ in $(seq 30); do
+    password=$(sed -n 's/^admin: //p' "$password_file" 2>/dev/null | tr -d '\r' | head -1)
+    [ -n "$password" ] && break
+    sleep 1
+done
+if [ -n "$password" ]; then
+    sign_in="sign in as admin with this password: $password"
+else
+    sign_in="sign in as admin. Its first password is in $password_file once the panel has started: sudo cat $password_file"
+fi
+
 address=$(hostname -I 2>/dev/null | awk '{print $1}')
 cat <<MSG
 
 IIGO Panel is installed.
-  Open https://${address:-<this server>}:$port and sign in as admin with the default password IIGOAdmin#10.
-  The panel asks for a new password at once. Do this now: until then, anyone who can reach the port can.
+  Open https://${address:-<this server>}:$port and $sign_in
+  The panel asks for a new password at once, and deletes the file after that.
   The certificate is self-signed, so the browser warns about it. Replace it with a real one:
     sudo iigo-panel config https --cert <fullchain.pem> --key <privkey.pem>
   Logs: journalctl -u iigo-panel
