@@ -72,7 +72,13 @@ grep -qi 'password' "$log.page" || die "the sign-in page has no password field"
 [ -f /var/lib/iigo-panel/cpdata.db ] || die "no database in /var/lib/iigo-panel"
 [ "$(mode /var/lib/iigo-panel/cpdata.db)" = 600 ] || echo "note: the database is $(mode /var/lib/iigo-panel/cpdata.db)"
 if [ $systemd -eq 1 ]; then journalctl -u iigo-panel --no-pager > "$log"; fi
-grep -q "Created the default 'admin' user" "$log" || die "the log doesn't show the admin account being created"
+grep -q "Created the 'admin' user" "$log" || die "the log doesn't show the admin account being created"
+password_file=/var/lib/iigo-panel/initial-passwords.txt
+password=$(sed -n 's/^admin: //p' "$password_file" 2>/dev/null | tr -d '\r' | head -1)
+[ -n "$password" ] || die "the admin account's first password wasn't written to $password_file"
+[ "$(mode "$password_file")" = 600 ] || die "$password_file is $(mode "$password_file"), not 600"
+if grep -qF -- "$password" "$log"; then die "the admin account's first password is in the log"; fi
+if grep -q 'IIGOAdmin#10' "$log.page" "$log"; then die "the documented default password is mentioned"; fi
 curl -sk -o /dev/null -w "  sign-in page: %{http_code}, %{ssl_verify_result} (self-signed)\n" https://localhost:8443/Account/Login
 
 step "Upgrade (the same package again)"

@@ -101,12 +101,27 @@ if [ "$firewall" -eq 1 ] && command -v ufw >/dev/null && ufw status | grep -q "^
     ufw allow "$port/tcp" comment "IIGO Panel"
 fi
 
+# The panel makes a random first password for admin when it first starts, and keeps it in a file only root can
+# read, as a line "admin: <password>"
+password_file=/var/lib/iigo-panel/initial-passwords.txt
+password=
+for _ in $(seq 30); do
+    password=$(sed -n 's/^admin: //p' "$password_file" 2>/dev/null | tr -d '\r' | head -1)
+    [ -n "$password" ] && break
+    sleep 1
+done
+if [ -n "$password" ]; then
+    sign_in="sign in as admin with this password: $password"
+else
+    sign_in="sign in as admin. Its first password is in $password_file once the panel has started: sudo cat $password_file"
+fi
+
 address=$(hostname -I 2>/dev/null | awk '{print $1}')
 cat <<MSG
 
 IIGO Panel is installed.
-  Open https://${address:-<this server>}:$port and sign in as admin with the default password IIGOAdmin#10.
-  The panel asks for a new password at once. Do this now: until then, anyone who can reach the port can.
+  Open https://${address:-<this server>}:$port and $sign_in
+  The panel asks for a new password at once, and deletes the file after that.
   The certificate is self-signed, so the browser warns about it. Replace it with a real one:
     sudo iigo-panel config https --cert <fullchain.pem> --key <privkey.pem>
   Logs: journalctl -u iigo-panel

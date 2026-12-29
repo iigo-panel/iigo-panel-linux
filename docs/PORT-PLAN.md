@@ -238,7 +238,7 @@ Each phase ends in a working build.
 
 ## Risks and open questions
 
-- **First sign-in.** A new install creates `admin` with the documented default password and asks for a new one at the first sign-in. Once HTTPS is on, whoever reaches the port first can take the panel. The install script says to sign in at once. Better: generate a random first password and print it (`iigo-panel config` could set it), or keep the panel on localhost until the admin has a password. This needs a change in IIGO.Core, and the Windows edition would benefit too.
+- **First sign-in.** Done in IIGO.Core for both editions: a new install creates `admin` with a random password, kept in `initial-passwords.txt` in the data folder (`/var/lib/iigo-panel`, root only) and printed by the install script. Accounts that still have an old documented default get a random one at startup.
 
 - **Root.** Running as root matches LocalSystem, but the panel is internet-facing. Later option: a small privileged helper over a Unix socket, with the web app running unprivileged. Not in the first release.
 - **Pro's IdentityModel pinning.** Pro pins its OpenID Connect package to the panel's ASP.NET Core version. Both editions must ship the same ASP.NET Core and IdentityModel versions, or one Pro build won't fit both. Keep the versions in one shared `Directory.Packages.props` in `iigo-panel`.
