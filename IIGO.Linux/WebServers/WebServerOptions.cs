@@ -27,6 +27,12 @@ namespace IIGO.Linux.WebServers
         /// </summary>
         public string AcmeWebroot { get; set; } = "/var/www/iigo-acme";
 
+        /// <summary>
+        /// Where users who aren't administrators may put a site's files. Administrators can use any folder. Site
+        /// accounts' folders are under /home.
+        /// </summary>
+        public List<string> SiteFolders { get; set; } = ["/home", "/srv", "/var/www"];
+
         /// <summary>certbot's folder. Automatic certificates for nginx sites are in live/iigo-&lt;id&gt; under it.</summary>
         public string LetsEncryptDirectory { get; set; } = "/etc/letsencrypt";
 

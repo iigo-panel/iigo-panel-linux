@@ -66,12 +66,24 @@ else
     else
         release="https://api.github.com/repos/$repo/releases/latest"
     fi
-    url=$(curl -fsSL "$release" | grep -o '"browser_download_url": *"[^"]*_'"$arch"'\.deb"' | head -1 | sed 's/.*"\(https[^"]*\)"/\1/') \
-        || true
+    # The release lists each file's address and, before it, its SHA-256
+    asset=$(curl -fsSL "$release" | awk -v suffix="_$arch.deb" '
+        /"name":/ { digest = "" }
+        /"digest": *"sha256:/ { digest = $0; sub(/.*"sha256:/, "", digest); sub(/".*/, "", digest) }
+        /"browser_download_url":/ {
+            url = $0; sub(/.*"browser_download_url": *"/, "", url); sub(/".*/, "", url)
+            if (substr(url, length(url) - length(suffix) + 1) == suffix) { print url, digest; exit }
+        }') || true
+    url=${asset%% *}
+    digest=${asset#* }
     [ -n "$url" ] || fail "couldn't find a package for $arch in ${version:+release v$version of }$repo."
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || fail "the release doesn't give a checksum for $(basename "$url"), so it can't be checked. Download it yourself and use --file."
     package="$work/$(basename "$url")"
     echo "Downloading $url"
     curl -fsSL -o "$package" "$url"
+    # A package changed or cut short on the way is refused before apt runs anything in it as root
+    echo "$digest  $package" | sha256sum --check --status \
+        || fail "$(basename "$url") doesn't match the checksum the release gives for it. Nothing was installed."
 fi
 
 # apt installs the package's dependencies too, which dpkg -i wouldn't

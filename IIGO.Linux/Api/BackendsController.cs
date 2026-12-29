@@ -47,6 +47,10 @@ namespace IIGO.Linux.Api
             return Content(await backends.GetLogAsync(backend, Math.Clamp(lines, 1, 1000), cancellationToken), "text/plain");
         }
 
+        /// <summary>
+        /// Adds a backend. Without a full-access key it may only run as an account the panel made for a site: a
+        /// backend runs any program as its account, so root or another privileged account would hand over the server.
+        /// </summary>
         [HttpPost]
         public async Task<ActionResult<BackendDetail>> CreateBackend([FromBody] CreateBackendRequest request, CancellationToken cancellationToken)
         {
@@ -58,7 +62,7 @@ namespace IIGO.Linux.Api
                 return problem;
             draft.Settings.Unit = request.Settings?.Unit;
 
-            var result = await backends.CreateAsync(draft, cancellationToken);
+            var result = await backends.CreateAsync(draft, cancellationToken, limited: !await ApiCaller.HasFullAccessAsync(HttpContext));
             if (!result.Succeeded)
                 return FromFailure(result);
             Logger.LogWarning("API key {KeyName} created backend {Backend} ({BackendId})", KeyName, result.Backend!.Name, result.Backend.Id);
@@ -66,7 +70,7 @@ namespace IIGO.Linux.Api
             return CreatedAtAction(nameof(GetBackend), new { id = result.Backend.Id }, BackendDetail.From(result.Backend, status, [], result.Error));
         }
 
-        /// <summary>Changes settings. Fields left out keep their values. An environment variable sent without a value keeps its value.</summary>
+        /// <summary>Changes settings. Fields left out keep their values. An environment variable sent without a value keeps its value. The account rule for adding a backend applies here too.</summary>
         [HttpPut("{id:int}")]
         public async Task<ActionResult<BackendDetail>> UpdateBackend(int id, [FromBody] BackendSettingsRequest request, CancellationToken cancellationToken)
         {
@@ -77,7 +81,7 @@ namespace IIGO.Linux.Api
             if (Apply(request, settings, backend.Settings) is { } problem)
                 return problem;
 
-            var result = await backends.UpdateAsync(id, x => x.Settings = settings, cancellationToken);
+            var result = await backends.UpdateAsync(id, x => x.Settings = settings, cancellationToken, limited: !await ApiCaller.HasFullAccessAsync(HttpContext));
             if (!result.Succeeded)
                 return FromFailure(result);
             Logger.LogInformation("API key {KeyName} changed backend {Backend} ({BackendId})", KeyName, result.Backend!.Name, id);

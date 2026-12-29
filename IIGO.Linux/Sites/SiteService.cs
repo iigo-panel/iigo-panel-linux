@@ -53,7 +53,8 @@ namespace IIGO.Linux.Sites
         /// The problems <see cref="CreateAsync"/> would report, without creating anything. <paramref name="newBackend"/>
         /// is a PHP-FPM backend about to be created for the site.
         /// </summary>
-        public async Task<IReadOnlyDictionary<string, string>> CheckNewAsync(string name, SiteSettings settings, string? newBackend = null, CancellationToken cancellationToken = default)
+        public async Task<IReadOnlyDictionary<string, string>> CheckNewAsync(string name, SiteSettings settings, string? newBackend = null, CancellationToken cancellationToken = default,
+            bool limited = false)
         {
             var (server, problem) = webServers.Resolve();
             if (server == null)
@@ -62,10 +63,13 @@ namespace IIGO.Linux.Sites
             var backends = await db.Backends.AsNoTracking().ToListAsync(cancellationToken);
             if (newBackend != null)
                 backends.Add(new Backends.ManagedBackend { Name = newBackend, Kind = Backends.BackendKind.PhpFpm });
-            return Validate(new ManagedSite { Name = name.Trim(), Settings = settings.Clone() }, await db.Sites.AsNoTracking().ToListAsync(cancellationToken), server, backends);
+            return Validate(new ManagedSite { Name = name.Trim(), Settings = settings.Clone() }, await db.Sites.AsNoTracking().ToListAsync(cancellationToken), server, backends,
+                limited, previous: null);
         }
 
-        public async Task<SiteResult> CreateAsync(string name, SiteSettings settings, bool enabled = true, CancellationToken cancellationToken = default)
+        /// <param name="limited">For callers who aren't administrators: see <see cref="SiteAccessLimits"/></param>
+        public async Task<SiteResult> CreateAsync(string name, SiteSettings settings, bool enabled = true, CancellationToken cancellationToken = default,
+            bool limited = false)
         {
             var (server, problem) = webServers.Resolve();
             if (server == null)
@@ -78,7 +82,7 @@ namespace IIGO.Linux.Sites
                 var others = await db.Sites.AsNoTracking().ToListAsync(cancellationToken);
                 var site = new ManagedSite { Name = name.Trim(), Enabled = enabled, Settings = settings.Clone() };
 
-                var errors = Validate(site, others, server, await db.Backends.AsNoTracking().ToListAsync(cancellationToken));
+                var errors = Validate(site, others, server, await db.Backends.AsNoTracking().ToListAsync(cancellationToken), limited, previous: null);
                 if (errors.Count > 0)
                     return new SiteResult(false, Errors: errors);
 
@@ -96,7 +100,8 @@ namespace IIGO.Linux.Sites
         }
 
         /// <summary>Changes a site's name, state or settings, then writes it</summary>
-        public async Task<SiteResult> UpdateAsync(int id, Action<ManagedSite> change, CancellationToken cancellationToken = default)
+        /// <param name="limited">For callers who aren't administrators: see <see cref="SiteAccessLimits"/></param>
+        public async Task<SiteResult> UpdateAsync(int id, Action<ManagedSite> change, CancellationToken cancellationToken = default, bool limited = false)
         {
             var (server, problem) = webServers.Resolve();
             if (server == null)
@@ -117,7 +122,7 @@ namespace IIGO.Linux.Sites
 
                 var others = await db.Sites.AsNoTracking().Where(x => x.Id != id).ToListAsync(cancellationToken);
                 draft.Name = draft.Name.Trim();
-                var errors = Validate(draft, others, server, await db.Backends.AsNoTracking().ToListAsync(cancellationToken));
+                var errors = Validate(draft, others, server, await db.Backends.AsNoTracking().ToListAsync(cancellationToken), limited, previous: site.Settings);
                 if (errors.Count > 0)
                     return new SiteResult(false, Errors: errors);
 
@@ -266,7 +271,8 @@ namespace IIGO.Linux.Sites
             }
         }
 
-        static Dictionary<string, string> Validate(ManagedSite site, IEnumerable<ManagedSite> others, IWebServer server, IReadOnlyList<Backends.ManagedBackend> backends)
+        Dictionary<string, string> Validate(ManagedSite site, IEnumerable<ManagedSite> others, IWebServer server, IReadOnlyList<Backends.ManagedBackend> backends,
+            bool limited, SiteSettings? previous)
         {
             var errors = SiteValidator.Validate(site.Name, site.Settings, others, server.SupportsAutomaticCertificates, server.AutomaticCertificatesNeedHttpBinding);
             if (others.Any(x => string.Equals(x.Name, site.Name.Trim(), StringComparison.OrdinalIgnoreCase)))
@@ -274,6 +280,9 @@ namespace IIGO.Linux.Sites
             if (site.Settings.ContentKind == SiteContentKind.Php && !errors.ContainsKey("Backend")
                 && !backends.Any(x => x.Kind == Backends.BackendKind.PhpFpm && x.Name == site.Settings.Backend))
                 errors.TryAdd("Backend", $"There's no PHP-FPM backend named {site.Settings.Backend}.");
+            // After the checks above, which put paths and addresses in their normal form
+            if (limited && errors.Count == 0)
+                SiteAccessLimits.Check(site.Settings, previous, backends, options.Value.SiteFolders, errors);
             return errors;
         }
 

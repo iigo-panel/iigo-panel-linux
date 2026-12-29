@@ -366,6 +366,8 @@ else
     ConfirmDialog dialog = default!;
     ManagedSite? site;
     bool loaded, busy, canEdit, canDelete;
+    // Others may only use folders and addresses SiteAccessLimits allows
+    bool isAdmin;
     IWebServer? server;
     string? serverProblem;
     string? rendered;
@@ -393,6 +395,7 @@ else
         var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditWebsites)).Succeeded;
         canDelete = (await AuthorizationService.AuthorizeAsync(user, Feature.CreateWebsites)).Succeeded;
+        isAdmin = user.IsInRole("Administrator");
         (server, serverProblem) = Sites.WebServer;
         if (server != null)
         {
@@ -428,7 +431,7 @@ else
         errors = new Dictionary<string, string>();
         try
         {
-            var result = await Sites.UpdateAsync(Id, change);
+            var result = await Sites.UpdateAsync(Id, change, limited: !isAdmin);
             if (result.Errors != null)
             {
                 errors = result.Errors;

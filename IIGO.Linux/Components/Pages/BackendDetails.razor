@@ -172,6 +172,8 @@ else
     string unitText = "";
     string socket = "";
     bool loaded, busy, canEdit, canDelete;
+    // Others may only run a backend as an account the panel made for a site
+    bool isAdmin;
     List<ToastMessage> messages = [];
     string? error, errorOutput;
     IReadOnlyDictionary<string, string> errors = new Dictionary<string, string>();
@@ -188,6 +190,7 @@ else
         var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditBackends)).Succeeded;
         canDelete = (await AuthorizationService.AuthorizeAsync(user, Feature.CreateBackends)).Succeeded;
+        isAdmin = user.IsInRole("Administrator");
         await LoadAsync(resetDraft: true);
     }
 
@@ -231,7 +234,7 @@ else
 
     async Task SaveAsync()
     {
-        var saved = await RunAsync("Changed backend settings", () => BackendService.UpdateAsync(Id, x => x.Settings = draft.Settings.Clone()));
+        var saved = await RunAsync("Changed backend settings", () => BackendService.UpdateAsync(Id, x => x.Settings = draft.Settings.Clone(), limited: !isAdmin));
         if (saved)
             await LoadAsync(resetDraft: true);
     }

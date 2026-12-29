@@ -13,7 +13,7 @@
 
 <PageHeader Title="Scheduled Tasks" Subtitle="Commands the server runs on a schedule, as systemd timers.">
     <Actions>
-        @if (canEdit && TaskService.Problem == null)
+        @if (isAdmin && TaskService.Problem == null)
         {
             <a href="/tasks/new" class="btn btn-primary"><i class="bi bi-plus-lg me-1" aria-hidden="true"></i>Add Task</a>
         }
@@ -180,12 +180,17 @@ else
     List<CronEntry> cron = [];
     List<ToastMessage> messages = [];
     string? error, errorOutput;
-    bool canEdit, busy;
+    // Run, stop, enable, disable and delete
+    bool canEdit;
+    // Add and change: a task runs any command as any account, so that needs the Administrator role
+    bool isAdmin;
+    bool busy;
 
     protected override async Task OnInitializedAsync()
     {
         var user = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User;
         canEdit = (await AuthorizationService.AuthorizeAsync(user, Feature.EditScheduledTasks)).Succeeded;
+        isAdmin = user.IsInRole("Administrator");
         await LoadAsync();
     }
 

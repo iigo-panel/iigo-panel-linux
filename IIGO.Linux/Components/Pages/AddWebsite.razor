@@ -80,12 +80,16 @@ else
     [CascadingParameter]
     Task<AuthenticationState> AuthenticationState { get; set; } = default!;
 
+    // Others may only use folders and addresses SiteAccessLimits allows
+    bool isAdmin;
+
     protected override async Task OnInitializedAsync()
     {
         (server, serverProblem) = Sites.WebServer;
         backends = await Backends.ListAsync();
         account.PhpVersion = Backends.PhpVersions.FirstOrDefault();
         canCreateBackends = (await AuthorizationService.AuthorizeAsync((await AuthenticationState).User, Feature.CreateBackends)).Succeeded;
+        isAdmin = (await AuthenticationState).User.IsInRole("Administrator");
     }
 
     /// <summary>Why this site can't have its own account, or null. A PHP site's needs a PHP-FPM backend too.</summary>
@@ -116,8 +120,8 @@ else
             var ownAccount = account.Create && AccountProblem == null && candidate.ContentKind != SiteContentKind.Proxy;
             var user = account.Name;
             var result = ownAccount
-                ? await Setup.CreateSiteAsync(name, candidate, start, user, account.PhpVersion)
-                : await Sites.CreateAsync(name, candidate, start);
+                ? await Setup.CreateSiteAsync(name, candidate, start, user, account.PhpVersion, limited: !isAdmin)
+                : await Sites.CreateAsync(name, candidate, start, limited: !isAdmin);
             if (result.Errors != null)
             {
                 errors = result.Errors;

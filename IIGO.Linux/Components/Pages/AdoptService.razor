@@ -4,6 +4,7 @@
 @inject NavigationManager Navigation
 @inject AuditLogService Audit
 @inject ILogger<AdoptService> Logger
+@inject AuthenticationStateProvider AuthenticationStateProvider
 @attribute [Authorize(Policy = Feature.CreateBackends)]
 @rendermode InteractiveServer
 
@@ -206,8 +207,12 @@ else
         }
     }
 
+    // Others may only give an address on this server
+    bool isAdmin;
+
     protected override async Task OnInitializedAsync()
     {
+        isAdmin = (await AuthenticationStateProvider.GetAuthenticationStateAsync()).User.IsInRole("Administrator");
         await LoadAsync();
         if (Unit != null && SystemdServices.NormalizeName(Unit) is { } unit && services?.FirstOrDefault(x => x.Unit == unit) is { } asked)
             Select(asked);
@@ -289,7 +294,7 @@ else
         var target = $"Backend {name.Trim()}, for {draft.Settings.Unit}";
         try
         {
-            var result = await BackendService.CreateAsync(draft);
+            var result = await BackendService.CreateAsync(draft, limited: !isAdmin);
             if (result.Errors != null)
             {
                 errors = result.Errors;

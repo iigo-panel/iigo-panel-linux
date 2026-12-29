@@ -26,6 +26,9 @@ namespace IIGO.Linux.Accounts
     {
         public const int MaxNameLength = 32;
 
+        /// <summary>The comment on every account the panel makes, which is how it knows them again</summary>
+        public const string AccountComment = "IIGO Panel site";
+
         static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(60);
 
         /// <summary>How long to wait for the account's last processes to exit before trying userdel again</summary>
@@ -90,7 +93,7 @@ namespace IIGO.Linux.Accounts
 
             // No password and no shell: nobody signs in with it
             await RunAsync($"The account {account} wasn't created.", Options.UserAddExecutable,
-                ["--system", "--user-group", "--no-create-home", "--home-dir", HomeFolder(account), "--shell", "/usr/sbin/nologin", "--comment", "IIGO Panel site", account],
+                ["--system", "--user-group", "--no-create-home", "--home-dir", HomeFolder(account), "--shell", "/usr/sbin/nologin", "--comment", AccountComment, account],
                 cancellationToken);
             try
             {

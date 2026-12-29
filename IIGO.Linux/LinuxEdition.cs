@@ -47,12 +47,12 @@ namespace IIGO.Linux
             ],
             ApiAreas =
             [
-                new(ApiScopes.Websites, "Websites", "Sites, bindings, locations, IP restrictions, HSTS and certificates",
+                new(ApiScopes.Websites, "Websites", "Sites, bindings, locations, IP restrictions, HSTS and certificates. A folder outside the site folders, or an address that isn't a backend's, needs a full-access key",
                     OperateLabel: "Read, start, stop, reload & request certificates"),
-                new(ApiScopes.Backends, "Backends", "systemd services and PHP-FPM pools. Everything also adds, changes and deletes them",
+                new(ApiScopes.Backends, "Backends", "systemd services and PHP-FPM pools. Everything also adds, changes and deletes them. Running one as an account the panel didn't make for a site needs a full-access key",
                     OperateLabel: "Read, start, stop & restart"),
                 new(ApiScopes.Firewall, "Firewall", "ufw rules. Turning the firewall on or off is only on the Firewall page"),
-                new(ApiScopes.ScheduledTasks, "Scheduled tasks", "systemd timers. Everything also adds, changes, enables, disables and deletes tasks",
+                new(ApiScopes.ScheduledTasks, "Scheduled tasks", "systemd timers. Everything also enables, disables and deletes tasks. Adding and changing tasks needs a full-access key",
                     OperateLabel: "Read, run & stop"),
                 new(ApiScopes.Services, "Services", "systemd services. The API can't add, change, stop or delete services",
                     OperateLabel: "Read, start & restart", HasWrite: false),
@@ -86,6 +86,11 @@ namespace IIGO.Linux
                 if (context.ConfigSetting.FirstOrDefault(x => x.SettingName == setting.Name) == null)
                     context.ConfigSetting.Add(new IIGO.Data.ConfigSetting { SettingName = setting.Name, SettingValue = setting.DefaultValue });
             }
+
+            // The panel runs as root and is often reachable from the Internet, so a new install makes administrators
+            // set up an authenticator app. Installs from before keep their setting: an update shouldn't lock anyone out.
+            if (isNewInstall && context.ConfigSetting.FirstOrDefault(x => x.SettingName == SecuritySettings.RequireTwoFactor) == null)
+                context.ConfigSetting.Add(new IIGO.Data.ConfigSetting { SettingName = SecuritySettings.RequireTwoFactor, SettingValue = SecuritySettings.TwoFactorAdministrators });
         }
 
         // Linux has no DPAPI. The keys sit next to the database, readable only by the panel's account (root), which
